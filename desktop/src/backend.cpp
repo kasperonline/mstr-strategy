@@ -383,7 +383,7 @@ void Backend::sendViaGeminiApi(const QString &apiKey, const QString &prompt) {
     if (!m_nam)
         m_nam = new QNetworkAccessManager(this);
 
-    const QUrl url(QStringLiteral("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"));
+    const QUrl url(QStringLiteral("https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent"));
     QNetworkRequest req(url);
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     // Security fix (S3): API key strictly in x-goog-api-key header, never URL query string
@@ -393,7 +393,7 @@ void Backend::sendViaGeminiApi(const QString &apiKey, const QString &prompt) {
     const QJsonObject content{{QStringLiteral("role"), QStringLiteral("user")},
                               {QStringLiteral("parts"), QJsonArray{part}}};
     const QJsonObject genCfg{{QStringLiteral("temperature"), 0.4},
-                             {QStringLiteral("maxOutputTokens"), 650}};
+                             {QStringLiteral("maxOutputTokens"), 2048}};
     const QJsonObject body{{QStringLiteral("contents"), QJsonArray{content}},
                            {QStringLiteral("generationConfig"), genCfg}};
 
@@ -429,8 +429,11 @@ void Backend::onGeminiReplyFinished() {
         const QJsonArray parts = candidates.first().toObject()
             .value(QStringLiteral("content")).toObject()
             .value(QStringLiteral("parts")).toArray();
-        for (const QJsonValue &p : parts)
-            text += p.toObject().value(QStringLiteral("text")).toString();
+        for (const QJsonValue &p : parts) {
+            const QJsonObject obj = p.toObject();
+            if (!obj.value(QStringLiteral("thought")).toBool(false))
+                text += obj.value(QStringLiteral("text")).toString();
+        }
     }
     text = text.trimmed();
     if (text.isEmpty()) {
@@ -636,6 +639,8 @@ bool Backend::loadFromJsonBytes(const QByteArray &bytes, bool saveCache) {
     m_dataWarningText = warns.join(QStringLiteral(" · "));
 
     m_broker = root.value(QStringLiteral("broker")).toObject().toVariantMap();
+    m_brokerComparison = root.value(QStringLiteral("broker_comparison")).toObject().toVariantMap();
+    m_briefing = root.value(QStringLiteral("briefing")).toObject().toVariantMap();
     const QString bId = m_broker.value(QStringLiteral("id")).toString();
     if (isValidBrokerId(bId))
         m_brokerProfile = bId;

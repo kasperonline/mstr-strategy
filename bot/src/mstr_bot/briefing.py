@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 import requests
 
 logger = logging.getLogger(__name__)
-GEMINI_MODELS = ("gemini-2.5-flash", "gemini-2.0-flash")
+GEMINI_MODELS = ("gemini-4-neon", "gemini-3.5-flash", "gemini-3.5-flash-lite")
 
 
 def _format_iv_text(q: dict) -> str:
@@ -102,7 +102,7 @@ def generate_daily_briefing(daily: dict, api_key: str | None = None, timeout: in
     prompt = _build_prompt(daily)
     payload = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.4, "maxOutputTokens": 600},
+        "generationConfig": {"temperature": 0.4, "maxOutputTokens": 2048},
     }
 
     for model in GEMINI_MODELS:
@@ -122,7 +122,7 @@ def generate_daily_briefing(daily: dict, api_key: str | None = None, timeout: in
             if not candidates:
                 continue
             parts = candidates[0].get("content", {}).get("parts") or []
-            text = "".join(str(p.get("text", "")) for p in parts).strip()
+            text = "".join(str(p.get("text", "")) for p in parts if not p.get("thought")).strip()
             if text:
                 return {
                     "source": "gemini",

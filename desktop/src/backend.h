@@ -33,6 +33,8 @@ class Backend : public QObject {
 
     Q_PROPERTY(QString brokerProfile READ brokerProfile NOTIFY dataChanged)
     Q_PROPERTY(QVariantMap broker READ broker NOTIFY dataChanged)
+    Q_PROPERTY(QVariantMap brokerComparison READ brokerComparison NOTIFY dataChanged)
+    Q_PROPERTY(QVariantMap briefing READ briefing NOTIFY dataChanged)
     Q_PROPERTY(QVariantMap quant READ quant NOTIFY dataChanged)
     Q_PROPERTY(QVariantMap paper READ paper NOTIFY dataChanged)
     Q_PROPERTY(QVariantList strategies READ strategies NOTIFY dataChanged)
@@ -72,6 +74,8 @@ public:
 
     QString brokerProfile() const { return m_brokerProfile; }
     QVariantMap broker() const { return m_broker; }
+    QVariantMap brokerComparison() const { return m_brokerComparison; }
+    QVariantMap briefing() const { return m_briefing; }
     QVariantMap quant() const { return m_quant; }
     QVariantMap paper() const { return m_paper; }
     QVariantList strategies() const { return m_strategies; }
@@ -168,6 +172,8 @@ private:
 
     QString m_brokerProfile = QStringLiteral("saxo_auto");
     QVariantMap m_broker;
+    QVariantMap m_brokerComparison;
+    QVariantMap m_briefing;
     QVariantMap m_quant;
     QVariantMap m_paper;
     QVariantList m_strategies;

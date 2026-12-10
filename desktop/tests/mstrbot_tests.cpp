@@ -190,8 +190,13 @@ QByteArray sampleDailyPayload() {
         }},
         {"broker", QJsonObject{
             {"id", "saxo_auto"}, {"name_da", "Saxo Bank (DKK / ASK)"}, {"name_en", "Saxo Bank (DKK / ASK)"},
+            {"min_commission_dkk", 0.0}, {"min_commission_usd", 1.0},
             {"note_da", "0,08% kurtage (min. 1 USD) + 0,25% FX"},
             {"note_en", "0.08% commission (min. $1) + 0.25% auto FX"},
+        }},
+        {"briefing", QJsonObject{
+            {"source", "qtmath"}, {"date", "2026-12-10"},
+            {"text", "**Dagens fokus:** Bliv 100% i kontanter."},
         }},
         {"quant", QJsonObject{
             {"regime_da", "Roligt / Lav-vol"}, {"regime_en", "Calm / Low-vol"},

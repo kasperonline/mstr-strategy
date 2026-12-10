@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import math
 
+from pathlib import Path
+import os
+
 import numpy as np
 import pandas as pd
 import qtmath as qm
 
 from .backtest import run_backtest_suite
+from .briefing import _fallback_briefing, generate_daily_briefing
 from .config import (
     BROKER_PROFILES,
     STRATEGY_LABELS,
@@ -348,7 +352,7 @@ def build_daily_overview(
     data_warnings = [str(w) for w in df.attrs.get("data_warnings", [])]
     degraded = bool(df.attrs.get("degraded", False))
 
-    return {
+    payload = {
         "market": {
             "date": dt,
             "period": period,
@@ -414,3 +418,16 @@ def build_daily_overview(
         },
         "strategies": cards,
     }
+    if market_df is None:
+        key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if not key:
+            key_file = Path.home() / ".config" / "mstrbot" / "gemini_key"
+            if key_file.exists():
+                try:
+                    key = key_file.read_text(encoding="utf-8").strip()
+                except OSError:
+                    key = ""
+        payload["briefing"] = generate_daily_briefing(payload, api_key=key, timeout=25) if key else _fallback_briefing(payload)
+    else:
+        payload["briefing"] = _fallback_briefing(payload)
+    return payload

@@ -1059,7 +1059,7 @@ async function sendGeminiQuestion(question) {
   const q = question.trim();
   if (!key || !q || state.chatBusy || !state.daily) return;
 
-  const model = document.getElementById("gemini-model").value || "gemini-2.5-flash";
+  const model = document.getElementById("gemini-model").value || "gemini-4-neon";
   const nowStr = new Date().toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" });
   const prompt = buildGeminiContextPrompt(q);
 
@@ -1083,7 +1083,7 @@ async function sendGeminiQuestion(question) {
       },
       body: JSON.stringify({
         contents: [{ role: "user", parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.4, maxOutputTokens: 700 },
+        generationConfig: { temperature: 0.4, maxOutputTokens: 2048 },
       }),
     });
     const data = await res.json().catch(() => ({}));
@@ -1091,7 +1091,7 @@ async function sendGeminiQuestion(question) {
       throw new Error(data.error?.message || `HTTP ${res.status}`);
     }
     const parts = data.candidates?.[0]?.content?.parts || [];
-    const reply = parts.map((p) => p.text || "").join("").trim();
+    const reply = parts.filter((p) => !p.thought).map((p) => p.text || "").join("").trim();
     if (!reply) throw new Error("Gemini returnerede et tomt svar.");
 
     state.chatMessages.push({
