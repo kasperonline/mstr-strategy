@@ -6,6 +6,7 @@ import numpy as np
 from fastapi.testclient import TestClient
 
 from mstr_bot.backtest import run_backtest_suite
+from mstr_bot.briefing import generate_daily_briefing
 from mstr_bot.config import STRATEGY_IDS, BotConfig
 from mstr_bot.daily import build_daily_overview
 from mstr_bot.data import generate_synthetic_market_data
@@ -162,4 +163,9 @@ def test_daily_overview_returns_all_four_strategy_cards(tmp_path):
         assert card["target_mstr_dkk"] >= 0.0
         assert card["target_cash_dkk"] >= 0.0
         assert card["guide_action_da"]
+
+    briefing = generate_daily_briefing(payload, api_key="")
+    assert briefing["source"] == "qtmath"
+    assert briefing["text"]
+
 

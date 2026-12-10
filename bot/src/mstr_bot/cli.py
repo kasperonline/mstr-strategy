@@ -11,6 +11,7 @@ import sys
 import uvicorn
 
 from .backtest import run_backtest_suite
+from .briefing import generate_daily_briefing
 from .config import STRATEGY_IDS, BotConfig
 from .daily import build_daily_overview
 from .data import load_market_data
@@ -119,6 +120,7 @@ def cmd_export_site(args: argparse.Namespace) -> int:
         )
 
     backtest_payload = run_backtest_suite(df, config=cfg)
+    daily_payload["briefing"] = generate_daily_briefing(daily_payload)
     generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     daily_payload["generated_at_utc"] = generated_at
     backtest_payload["generated_at_utc"] = generated_at

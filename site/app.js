@@ -13,6 +13,8 @@ const STRATEGY_ORDER = [
 ];
 
 const PAPER_STORAGE_KEY = "mstr_strategy_paper_v1";
+const GEMINI_KEY_STORAGE = "mstr_strategy_gemini_key_v1";
+const GEMINI_CHAT_STORAGE = "mstr_strategy_gemini_chat_v1";
 const COST_RATE = 0.0028; // 0.15% FX + 0.10% commission + 0.03% half-spread
 
 const state = {
@@ -21,6 +23,9 @@ const state = {
   daily: null,
   backtest: null,
   paper: null,
+  chatMessages: [],
+  chatBusy: false,
+  activateTabById: null,
 };
 
 const fmtDkk = (v, dec = 2) =>
@@ -76,6 +81,61 @@ function signalClass(code) {
   return "sig-cash";
 }
 
+function escapeHtml(str) {
+  return String(str || "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function renderSafeMarkdown(raw) {
+  const safe = escapeHtml(raw).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+  const lines = safe.split(/\r?\n/);
+  let html = "";
+  let inList = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      if (inList) { html += "</ul>"; inList = false; }
+      continue;
+    }
+    if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
+      if (!inList) { html += "<ul>"; inList = true; }
+      html += `<li>${trimmed.slice(2)}</li>`;
+    } else {
+      if (inList) { html += "</ul>"; inList = false; }
+      html += `<p>${trimmed}</p>`;
+    }
+  }
+  if (inList) html += "</ul>";
+  return html;
+}
+
+function getGeminiKey() {
+  try { return (localStorage.getItem(GEMINI_KEY_STORAGE) || "").trim(); } catch { return ""; }
+}
+
+function setGeminiKey(key) {
+  try {
+    if (key) localStorage.setItem(GEMINI_KEY_STORAGE, key.trim());
+    else localStorage.removeItem(GEMINI_KEY_STORAGE);
+  } catch { /* ignore */ }
+}
+
+function loadChatMessages() {
+  try {
+    const raw = localStorage.getItem(GEMINI_CHAT_STORAGE);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch { return []; }
+}
+
+function saveChatMessages() {
+  try { localStorage.setItem(GEMINI_CHAT_STORAGE, JSON.stringify(state.chatMessages.slice(-24))); } catch { /* ignore */ }
+}
+
 /* ---------- Tabs ---------- */
 function initTabs() {
   const tablist = document.querySelector('[role="tablist"]');
@@ -100,6 +160,11 @@ function initTabs() {
       target.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
   }
+
+  state.activateTabById = (tabId) => {
+    const t = document.getElementById(tabId);
+    if (t) activate(t, true);
+  };
 
   tabs.forEach((tab, i) => {
     tab.addEventListener("click", () => activate(tab));
@@ -547,11 +612,200 @@ function renderAudit() {
     .join("");
 }
 
+function renderBriefing() {
+  const b = state.daily?.briefing;
+  const bodyEl = document.getElementById("briefing-body");
+  const srcEl = document.getElementById("briefing-source");
+  if (!b || !b.text) {
+    bodyEl.textContent = "Ingen daglig briefing tilgængelig endnu.";
+    return;
+  }
+  srcEl.textContent = b.source === "gemini"
+    ? `Google Gemini (${b.model}) · ${b.date}`
+    : `Daglig kvant-opsummering · ${b.date}`;
+  bodyEl.innerHTML = renderSafeMarkdown(b.text);
+  bodyEl.className = "briefing-body";
+}
+
+function buildGeminiContextPrompt(userText) {
+  const m = state.daily.market;
+  const q = state.daily.quant;
+  const sSel = selectedCard();
+  const lines = [
+    "Du er en venlig, klar og ærlig dansk kvant-rådgiver inde i web-appen 'MSTR Strategy'.",
+    "Svar kort, overskueligt og på brugerens sprog (standard dansk) med korte punkter og konkret hverdags-dansk. Ingen kodeblokke.",
+    "",
+    `LIVE DATA (${m.date}): MSTR $${m.mstr_usd} (${m.mstr_dkk} kr.) | BTC $${m.btc_usd} (gap ${q.btc_gap_pct}%) | USD/DKK ${m.usddkk} | VIX ${q.vix_close} (${q.macro_da})`,
+    `KVANT (qtmath): HMM ${q.regime_da} (${q.bull_prob_pct}% bull) | GARCH vol ${q.garch_ann_vol_pct}% | Options IV ${q.atm_iv_pct}% (VRP ${q.iv_vrp_pct}%) | Spread z ${q.spread_zscore} (korr ${q.spread_corr}, half-life ${q.half_life_days}d) | Kelly ${q.kelly_pct}%`,
+    `VALGT STRATEGI: ${sSel.name} (${sSel.action_da}, ${sSel.target_weight_pct}% MSTR)`,
+    "",
+    "5-ÅRS STRATEGIER:",
+  ];
+  for (const s of state.daily.strategies) {
+    lines.push(
+      `- ${s.name}: ${s.action_da} (${s.target_weight_pct}% MSTR) | 5 år: ${s.backtest_final_dkk} kr. (${s.backtest_return_pct}%, Sharpe ${s.backtest_sharpe}, DSR ${s.backtest_dsr_pct}%, MaxDD -${s.backtest_max_dd_pct}%)`
+    );
+  }
+  const recent = state.chatMessages.slice(-6);
+  if (recent.length > 0) {
+    lines.push("", "SENESTE SAMTALE:");
+    for (const msg of recent) {
+      lines.push(`${msg.role === "user" ? "Bruger" : "Gemini"}: ${msg.text}`);
+    }
+  }
+  lines.push("", "BRUGERENS SPØRGSMÅL:", userText);
+  return lines.join("\n");
+}
+
+function renderChat() {
+  const hasKey = getGeminiKey().length > 0;
+  document.getElementById("chat-key-banner").hidden = hasKey;
+  document.getElementById("chat-starters").hidden = !hasKey;
+  document.getElementById("btn-open-key").textContent = hasKey ? "API-nøgle aktiv" : "Indstil API-nøgle";
+  document.getElementById("chat-input").disabled = !hasKey || state.chatBusy;
+  document.getElementById("btn-send-chat").disabled = !hasKey || state.chatBusy;
+
+  const log = document.getElementById("chat-log");
+  if (!state.chatMessages.length) {
+    log.innerHTML = hasKey
+      ? `<p class="muted small-text">Klar! Tryk på et hurtigt spørgsmål ovenfor, eller skriv dit eget spørgsmål nederst.</p>`
+      : "";
+    return;
+  }
+
+  log.innerHTML = state.chatMessages
+    .map((m) => `
+      <div class="chat-msg ${m.role === "user" ? "is-user" : "is-assistant"}">
+        <div class="chat-msg-head">
+          <span class="chat-msg-role">${m.role === "user" ? "Dig" : escapeHtml(m.model || "Gemini AI")}</span>
+          <span class="muted num">${escapeHtml(m.time || "")}</span>
+        </div>
+        <div class="chat-msg-body">${m.role === "user" ? `<p>${escapeHtml(m.text)}</p>` : renderSafeMarkdown(m.text)}</div>
+      </div>`)
+    .join("");
+  log.scrollTop = log.scrollHeight;
+}
+
+async function sendGeminiQuestion(question) {
+  const key = getGeminiKey();
+  const q = question.trim();
+  if (!key || !q || state.chatBusy) return;
+
+  const model = document.getElementById("gemini-model").value || "gemini-2.5-flash";
+  const nowStr = new Date().toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" });
+  const prompt = buildGeminiContextPrompt(q);
+
+  state.chatMessages.push({ role: "user", text: q, time: nowStr });
+  saveChatMessages();
+  state.chatBusy = true;
+  renderChat();
+
+  const statusEl = document.getElementById("chat-status");
+  statusEl.textContent = `Gemini (${model}) analyserer dagens qtmath-tal...`;
+  statusEl.hidden = false;
+
+  try {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 0.4, maxOutputTokens: 700 },
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error?.message || `HTTP ${res.status}`);
+    }
+    const parts = data.candidates?.[0]?.content?.parts || [];
+    const reply = parts.map((p) => p.text || "").join("").trim();
+    if (!reply) throw new Error("Gemini returnerede et tomt svar.");
+
+    state.chatMessages.push({
+      role: "assistant",
+      model,
+      text: reply,
+      time: new Date().toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" }),
+    });
+    saveChatMessages();
+    statusEl.hidden = true;
+  } catch (err) {
+    statusEl.textContent = `Gemini-fejl: ${err.message}`;
+    statusEl.hidden = false;
+  } finally {
+    state.chatBusy = false;
+    renderChat();
+  }
+}
+
+function initKeyDialog() {
+  const dialog = document.getElementById("key-dialog");
+  const input = document.getElementById("gemini-key-input");
+  const openModal = () => {
+    input.value = getGeminiKey();
+    dialog.showModal();
+  };
+
+  document.getElementById("btn-open-key").addEventListener("click", openModal);
+  document.getElementById("btn-setup-key-cta").addEventListener("click", openModal);
+
+  dialog.addEventListener("close", () => {
+    const val = dialog.returnValue;
+    dialog.returnValue = "";
+    if (val === "save") {
+      setGeminiKey(input.value.trim());
+      renderChat();
+    } else if (val === "remove") {
+      setGeminiKey("");
+      renderChat();
+    }
+  });
+
+  if (!("closedBy" in HTMLDialogElement.prototype)) {
+    const outside = (e) => {
+      const r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    dialog.addEventListener("pointerdown", (e) => { pressedOutside = outside(e); });
+    dialog.addEventListener("pointerup", (e) => {
+      if (pressedOutside && outside(e)) dialog.close();
+    });
+  }
+}
+
 /* ---------- Boot ---------- */
 async function boot() {
   initTabs();
   initResetDialog();
+  initKeyDialog();
   state.paper = loadPaperState();
+  state.chatMessages = loadChatMessages();
+
+  document.getElementById("btn-jump-chat").addEventListener("click", () => {
+    if (state.activateTabById) state.activateTabById("tab-chat");
+  });
+
+  document.querySelectorAll(".starter-btn").forEach((btn) => {
+    btn.addEventListener("click", () => sendGeminiQuestion(btn.dataset.prompt || ""));
+  });
+
+  document.getElementById("chat-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const input = document.getElementById("chat-input");
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = "";
+    sendGeminiQuestion(text);
+  });
+
+  document.getElementById("btn-clear-chat").addEventListener("click", () => {
+    state.chatMessages = [];
+    saveChatMessages();
+    document.getElementById("chat-status").hidden = true;
+    renderChat();
+  });
 
   document.querySelectorAll('input[name="chart-mode"]').forEach((r) => {
     r.addEventListener("change", (e) => {
@@ -578,10 +832,12 @@ async function boot() {
   renderHeader();
   renderStrategyCards();
   renderGuide();
+  renderBriefing();
   renderBacktestTable();
   renderChart();
   renderPaper();
   renderAudit();
+  renderChat();
 }
 
 boot();

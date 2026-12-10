@@ -38,6 +38,8 @@ jobs:
 
       - name: Refresh 5-year quant backtest and daily signals
         working-directory: bot
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: uv run mstr-bot export-site --period 5y --capital 10000 --refresh --out ../site/data
 
       - name: Configure GitHub Pages
