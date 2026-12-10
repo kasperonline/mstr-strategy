@@ -230,6 +230,35 @@ a { color: var(--btc); }
   color: var(--btc);
 }
 
+.broker-picker-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.fee-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.55rem 0.9rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--btc);
+  border-radius: 6px;
+}
+
+.warning-bar {
+  padding: 0.65rem 0.95rem;
+  border-radius: 6px;
+  border: 1px solid var(--red);
+  background: color-mix(in srgb, var(--red) 10%, var(--surface));
+  color: var(--red);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
 /* Main Shell */
 .shell {
   max-width: 1240px;
@@ -832,8 +861,9 @@ a { color: var(--btc); }
 .data-table tbody tr:last-child th, .data-table tbody tr:last-child td { border-bottom: 0; }
 .audit-table td:last-child { white-space: normal; min-width: 240px; }
 
-.bt-table { --l2: "Slutværdi"; --l3: "Afkast"; --l4: "CAGR"; --l5: "Sharpe"; --l6: "t-stat (p)"; --l7: "DSR"; --l8: "Max DD"; --l9: "VaR 95%"; --l10: "Handler"; --l11: "Omk."; }
-.trades-table { --l2: "Side"; --l3: "Antal"; --l4: "Kurs (USD)"; --l5: "Beløb (DKK)"; --l6: "Omkostning"; --l7: "Ny vægt"; --l8: "Strategi"; }
+.bt-table { --l2: "Slutværdi"; --l3: "Afkast"; --l4: "Sharpe"; --l5: "DSR (20)"; --l6: "Max DD"; --l7: "Emp. VaR 99%"; --l8: "Handler"; --l9: "Kurtage"; --l10: "FX-gebyr"; --l11: "Total omk."; }
+.broker-table { --l2: "Prisstruktur"; --l3: "Slutværdi"; --l4: "Afkast"; --l5: "Kurtage"; --l6: "FX-gebyr"; --l7: "Samlede omk."; }
+.trades-table { --l2: "Side"; --l3: "Stk."; --l4: "Kurs (USD)"; --l5: "Beløb (DKK)"; --l6: "Kurtage"; --l7: "FX-gebyr"; --l8: "Ny vægt"; --l9: "Strategi"; }
 .audit-table { --l2: "Værdi"; --l3: "qtmath-funktion"; --l4: "Forklaring"; }
 
 @container (width < 660px) {

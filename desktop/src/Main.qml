@@ -50,7 +50,7 @@ ApplicationWindow {
     Shortcut { sequence: "R"; enabled: !win.typing && !backend.busy; onActivated: backend.refresh(true) }
     Shortcut { sequence: "Space"; enabled: !win.typing && !backend.busy && backend.hasData; onActivated: backend.rebalanceSelected() }
     Shortcut { sequence: "N"; enabled: !win.typing; onActivated: win.showNeonPanel = !win.showNeonPanel }
-    Shortcut { sequence: "D"; enabled: !win.typing && !backend.chatBusy && backend.hasData; onActivated: { win.showNeonPanel = true; backend.requestDailyAdvice(true); } }
+    Shortcut { sequence: "D"; enabled: !win.typing && !backend.chatBusy && backend.hasData; onActivated: { win.showNeonPanel = true; backend.requestDailyAdvice(win.isDanish); } }
     Shortcut { sequence: "?"; enabled: !resetDialog.opened && !chatInput.activeFocus; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
     Shortcut { sequence: "Ctrl+Q"; onActivated: Qt.quit() }
@@ -181,7 +181,7 @@ ApplicationWindow {
                             spacing: 1
                             Label { text: "MSTR"; color: win.strategyRed; font.pixelSize: 10; font.weight: Font.DemiBold }
                             Label {
-                                text: "$" + win.formatNumber(backend.mstrUsd, 2) + " · " + win.formatNumber(backend.mstrDkk, 0) + " kr."
+                                text: "$" + win.formatNumber(backend.mstrUsd, 2) + " · " + win.formatDkk(backend.mstrDkk, 0)
                                 color: win.inkColor
                                 font.pixelSize: 13
                                 font.weight: Font.DemiBold
@@ -318,9 +318,30 @@ ApplicationWindow {
                         }
                         Item { Layout.fillWidth: true }
                         Label {
-                            text: qsTr("Long-only · Select 1-4")
+                            text: qsTr("Broker:")
                             color: win.mutedColor
                             font.pixelSize: 12
+                        }
+                        ComboBox {
+                            id: brokerCombo
+                            objectName: "brokerCombo"
+                            readonly property var brokerIds: ["saxo_auto", "saxo_usd", "nordnet_auto", "nordnet_usd"]
+                            model: [
+                                qsTr("Saxo Bank (DKK / ASK)"),
+                                qsTr("Saxo Bank (USD account)"),
+                                qsTr("Nordnet (DKK / ASK)"),
+                                qsTr("Nordnet (USD account)")
+                            ]
+                            currentIndex: Math.max(0, brokerIds.indexOf(backend.brokerProfile))
+                            enabled: !backend.busy
+                            focusPolicy: Qt.NoFocus
+                            font.pixelSize: 12
+                            Layout.preferredWidth: 196
+                            Layout.preferredHeight: 34
+                            onActivated: function(idx) {
+                                if (idx >= 0 && idx < brokerIds.length)
+                                    backend.setBrokerProfile(brokerIds[idx]);
+                            }
                         }
                     }
 
@@ -441,8 +462,8 @@ ApplicationWindow {
                                         Label {
                                             Layout.maximumWidth: card.width * 0.56
                                             text: qsTr("MSTR: %1 · Cash: %2")
-                                                .arg(win.formatNumber(card.modelData.target_mstr_dkk, 0) + " kr.")
-                                                .arg(win.formatNumber(card.modelData.target_cash_dkk, 0) + " kr.")
+                                                .arg(win.formatDkk(card.modelData.target_mstr_dkk, 0))
+                                                .arg(win.formatDkk(card.modelData.target_cash_dkk, 0))
                                             color: win.mutedColor
                                             font.pixelSize: 11
                                             elide: Text.ElideRight
@@ -481,7 +502,7 @@ ApplicationWindow {
 
                                     Item { Layout.fillHeight: true }
 
-                                    // 3-Year Walk-Forward Summary
+                                    // 5-Year Next-Day Open Summary + Danish Broker Fees
                                     RowLayout {
                                         Layout.fillWidth: true
                                         Layout.minimumWidth: 0
@@ -492,7 +513,7 @@ ApplicationWindow {
                                             Layout.fillWidth: true
                                             Layout.minimumWidth: 0
                                             text: qsTr("5y: %1 (%2%)")
-                                                .arg(win.formatNumber(card.modelData.backtest_final_dkk, 0) + " kr.")
+                                                .arg(win.formatDkk(card.modelData.backtest_final_dkk, 0))
                                                 .arg((retPct >= 0 ? "+" : "") + win.formatNumber(retPct, 1))
                                             color: retPct >= 0 ? win.buyGreen : win.strategyRed
                                             font.pixelSize: 11
@@ -501,7 +522,7 @@ ApplicationWindow {
                                         }
 
                                         Label {
-                                            text: qsTr("Sharpe %1").arg(win.formatNumber(card.modelData.backtest_sharpe, 2))
+                                            text: qsTr("Fees %1").arg(win.formatDkk(card.modelData.backtest_total_cost_dkk, 0))
                                             color: win.mutedColor
                                             font.pixelSize: 11
                                         }
@@ -573,8 +594,9 @@ ApplicationWindow {
                                 }
                                 Item { Layout.fillWidth: true }
                                 Label {
-                                    readonly property double atmIv: Number(backend.quant.atm_iv_pct || -1)
-                                    text: atmIv > 0
+                                    readonly property bool ivOk: Boolean(backend.quant.iv_available) && Number(backend.quant.atm_iv_pct || 0) > 0
+                                    readonly property double atmIv: Number(backend.quant.atm_iv_pct || 0)
+                                    text: ivOk
                                           ? qsTr("GARCH %1% · IV %2% · VIX %3 · z %4")
                                                 .arg(win.formatNumber(backend.quant.garch_ann_vol_pct, 0))
                                                 .arg(win.formatNumber(atmIv, 0))
@@ -607,6 +629,35 @@ ApplicationWindow {
                                           : String(backend.selectedStrategy.guide_action_en || backend.selectedStrategy.reason_en || "")
                                     color: win.inkColor
                                     font.pixelSize: 12
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Label {
+                                    Layout.preferredWidth: 74
+                                    text: qsTr("Fees & FX")
+                                    color: win.mutedColor
+                                    font.pixelSize: 12
+                                    font.weight: Font.Medium
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    readonly property string brokerNote: win.isDanish
+                                        ? String(backend.broker.note_da || "")
+                                        : String(backend.broker.note_en || "")
+                                    readonly property double estComm: Number(backend.selectedStrategy.est_commission_dkk || 0)
+                                    readonly property double estFx: Number(backend.selectedStrategy.est_fx_fee_dkk || 0)
+                                    text: Number(backend.selectedStrategy.target_mstr_dkk || 0) > 0
+                                          ? qsTr("Est. trade: comm %1 + FX %2 · %3")
+                                                .arg(win.formatDkk(estComm, 0))
+                                                .arg(win.formatDkk(estFx, 0))
+                                                .arg(brokerNote)
+                                          : brokerNote
+                                    color: win.mutedColor
+                                    font.pixelSize: 11
                                     wrapMode: Text.Wrap
                                 }
                             }
@@ -691,11 +742,11 @@ ApplicationWindow {
                                     }
                                 }
                                 Label {
-                                    text: qsTr("Cash %1 · MSTR %2 (%3%) · VaR 95%: %4")
-                                        .arg(win.formatNumber(backend.paper.cash_dkk, 0) + " kr.")
-                                        .arg(win.formatNumber(backend.paper.shares, 3))
+                                    text: qsTr("Cash %1 · MSTR %2 (%3%) · Fees %4")
+                                        .arg(win.formatDkk(backend.paper.cash_dkk, 0))
+                                        .arg(win.formatNumber(backend.paper.shares, 0))
                                         .arg(win.formatNumber(backend.paper.current_weight_pct, 0))
-                                        .arg(win.formatNumber(backend.paper.daily_var_95_dkk, 0) + " kr.")
+                                        .arg(win.formatDkk(backend.paper.total_cost_dkk, 0))
                                     color: win.mutedColor
                                     font.pixelSize: 11
                                 }
@@ -796,7 +847,7 @@ ApplicationWindow {
                                 enabled: !backend.chatBusy && backend.hasData
                                 focusPolicy: Qt.NoFocus
                                 Material.roundedScale: theme.radius
-                                onClicked: backend.requestDailyAdvice(true)
+                                onClicked: backend.requestDailyAdvice(win.isDanish)
                             }
 
                             ToolButton {
@@ -914,7 +965,7 @@ ApplicationWindow {
                                     enabled: backend.hasData && !backend.chatBusy
                                     focusPolicy: Qt.NoFocus
                                     Material.roundedScale: theme.radius
-                                    onClicked: backend.requestDailyAdvice(true)
+                                    onClicked: backend.requestDailyAdvice(win.isDanish)
                                     contentItem: Label {
                                         text: dailyStarterButton.text
                                         font.pixelSize: 12
@@ -933,7 +984,9 @@ ApplicationWindow {
                                     enabled: backend.hasData && !backend.chatBusy
                                     focusPolicy: Qt.NoFocus
                                     Material.roundedScale: theme.radius
-                                    onClicked: backend.askNeon("Hvorfor anbefaler strategierne præcis denne vægt i dag, og hvornår skifter signalet?")
+                                    onClicked: backend.askNeon(win.isDanish
+                                        ? "Hvorfor anbefaler strategierne præcis denne vægt i dag, og hvornår skifter signalet?"
+                                        : "Why do the strategies recommend this exact weight today, and what triggers a change?")
                                     contentItem: Label {
                                         text: whyStarterButton.text
                                         font.pixelSize: 12
@@ -951,7 +1004,9 @@ ApplicationWindow {
                                     enabled: backend.hasData && !backend.chatBusy
                                     focusPolicy: Qt.NoFocus
                                     Material.roundedScale: theme.radius
-                                    onClicked: backend.askNeon("Hvilken af de 4 strategier passer bedst til mine 10.000 kr. som long-only, og hvad er forskellen på dem?")
+                                    onClicked: backend.askNeon(win.isDanish
+                                        ? "Sammenlign Saxo Bank og Nordnet (kurtage + FX) for de 4 strategier på 10.000 kr. Hvilken passer bedst?"
+                                        : "Compare Saxo Bank and Nordnet fees (commission + FX) for the 4 strategies on 10,000 DKK. Which fits best?")
                                     contentItem: Label {
                                         text: bestStarterButton.text
                                         font.pixelSize: 12

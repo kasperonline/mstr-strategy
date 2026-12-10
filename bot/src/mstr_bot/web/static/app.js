@@ -172,14 +172,23 @@ function renderTopKpis() {
   document.getElementById("kpi-es").textContent = `Expected Shortfall (95%): ${fmtDkk(p.daily_es_95_dkk)}`;
 }
 
+function createCell(tag, text, className = "", scope = null) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (scope) el.setAttribute("scope", scope);
+  el.textContent = String(text ?? "");
+  return el;
+}
+
 function renderBacktestTable() {
   const bt = state.backtest;
   if (!bt) return;
+  const brokerName = bt.broker?.name_da || "Saxo Bank (DKK / ASK)";
   document.getElementById("bt-meta").textContent =
-    `Out-of-sample periode: ${bt.eval_start_date} til ${bt.eval_end_date} (${bt.eval_days} handelsdage, startkapital ${fmtDkk(bt.config.initial_capital_dkk)}).`;
+    `Next-Day Open (nul look-ahead): ${bt.eval_start_date} til ${bt.eval_end_date} (${bt.eval_days} dage, ${fmtDkk(bt.config.initial_capital_dkk)}, ${brokerName}).`;
 
   const tbody = document.getElementById("bt-table-body");
-  tbody.innerHTML = "";
+  tbody.replaceChildren();
 
   for (const sid of STRATEGY_ORDER) {
     const row = bt.strategies[sid];
@@ -191,19 +200,19 @@ function renderBacktestTable() {
     const retClass = m.total_return_pct >= 0 ? "pos" : "neg";
     const dsrClass = m.deflated_sharpe_pct >= 50 ? "pos" : "warn";
 
-    tr.innerHTML = `
-      <th scope="row">${row.label}</th>
-      <td class="num">${fmtDkk(m.final_equity_dkk)}</td>
-      <td class="num ${retClass}">${fmtPct(m.total_return_pct, true)}</td>
-      <td class="num ${retClass}">${fmtPct(m.cagr_pct, true)}</td>
-      <td class="num">${m.sharpe_annual.toFixed(2)}</td>
-      <td class="num">${m.sharpe_t_stat.toFixed(2)} (p=${m.sharpe_p_value.toFixed(3)})</td>
-      <td class="num ${dsrClass}">${m.deflated_sharpe_pct.toFixed(1)}%</td>
-      <td class="num neg">-${m.max_drawdown_pct.toFixed(1)}%</td>
-      <td class="num">${fmtDkk(m.daily_var_95_dkk)}</td>
-      <td class="num">${row.total_trades}</td>
-      <td class="num">${fmtDkk(row.total_cost_dkk)}</td>
-    `;
+    tr.append(
+      createCell("th", row.label, "", "row"),
+      createCell("td", fmtDkk(m.final_equity_dkk), "num"),
+      createCell("td", fmtPct(m.total_return_pct, true), `num ${retClass}`),
+      createCell("td", fmtPct(m.cagr_pct, true), `num ${retClass}`),
+      createCell("td", m.sharpe_annual.toFixed(2), "num"),
+      createCell("td", `${m.sharpe_t_stat.toFixed(2)} (p=${m.sharpe_p_value.toFixed(3)})`, "num"),
+      createCell("td", `${m.deflated_sharpe_pct.toFixed(1)}%`, `num ${dsrClass}`),
+      createCell("td", `-${m.max_drawdown_pct.toFixed(1)}%`, "num neg"),
+      createCell("td", fmtDkk(m.daily_var_95_dkk), "num"),
+      createCell("td", String(row.total_trades), "num"),
+      createCell("td", `${fmtDkk(row.total_cost_dkk)} (K:${Math.round(row.total_commission_dkk || 0)} FX:${Math.round(row.total_fx_fee_dkk || 0)})`, "num"),
+    );
     tbody.appendChild(tr);
   }
 }
@@ -272,11 +281,16 @@ function renderChart() {
     yFmt = (v) => v.toFixed(1);
   }
 
-  // Legend
+  // Legend (XSS-safe)
   for (const s of series) {
     const item = document.createElement("span");
     item.className = "legend-item";
-    item.innerHTML = `<span class="legend-swatch" style="background:${s.color}"></span><span>${s.label}</span>`;
+    const sw = document.createElement("span");
+    sw.className = "legend-swatch";
+    sw.style.background = s.color;
+    const lbl = document.createElement("span");
+    lbl.textContent = s.label;
+    item.append(sw, lbl);
     legend.appendChild(item);
   }
 
@@ -366,18 +380,30 @@ function renderChart() {
     crosshair.setAttribute("x2", String(cx));
     crosshair.setAttribute("visibility", "visible");
 
-    let rowsHtml = `<div class="chart-tooltip-date">${dates[idx]}</div>`;
+    tooltip.replaceChildren();
+    const dateDiv = document.createElement("div");
+    dateDiv.className = "chart-tooltip-date";
+    dateDiv.textContent = String(dates[idx]);
+    tooltip.appendChild(dateDiv);
     for (const s of series) {
       const v = s.values[idx];
       let valStr;
       if (state.chartMode === "equity") valStr = fmtDkk(v);
       else if (state.chartMode === "drawdown") valStr = `${v.toFixed(1)}%`;
-      else if (s.id === "bull_z") valStr = `${bt.diagnostics.bull_prob_pct[idx].toFixed(0)}% bull`;
+      else if (s.id === "bull_z") valStr = `${bt.diagnostics.bull_prob_pct[idx].toFixed(0)}% lav-vol`;
       else valStr = `z = ${v >= 0 ? "+" : ""}${v.toFixed(2)}`;
 
-      rowsHtml += `<div class="chart-tooltip-row"><span style="color:${s.color}">${s.label.split(" ")[0]}</span><strong class="num">${valStr}</strong></div>`;
+      const row = document.createElement("div");
+      row.className = "chart-tooltip-row";
+      const lbl = document.createElement("span");
+      lbl.style.color = s.color;
+      lbl.textContent = s.label.split(" ")[0];
+      const val = document.createElement("strong");
+      val.className = "num";
+      val.textContent = valStr;
+      row.append(lbl, val);
+      tooltip.appendChild(row);
     }
-    tooltip.innerHTML = rowsHtml;
     tooltip.hidden = false;
   });
 
@@ -394,9 +420,13 @@ function renderSignalsAndAudit() {
 
     const fillList = (id, pairs) => {
       const dl = document.getElementById(id);
-      dl.innerHTML = pairs
-        .map(([k, v]) => `<div class="metric-row"><dt>${k}</dt><dd>${v}</dd></div>`)
-        .join("");
+      dl.replaceChildren();
+      for (const [k, v] of pairs) {
+        const div = document.createElement("div");
+        div.className = "metric-row";
+        div.append(createCell("dt", k), createCell("dd", v));
+        dl.appendChild(div);
+      }
     };
 
     fillList("diag-regime-list", [
@@ -440,12 +470,16 @@ function renderSignalsAndAudit() {
   ];
 
   const tbody = document.getElementById("audit-table-body");
-  tbody.innerHTML = rows
-    .map(
-      ([name, val, fn, desc]) =>
-        `<tr><th scope="row">${name}</th><td class="num">${val}</td><td><code>${fn}</code></td><td>${desc}</td></tr>`
-    )
-    .join("");
+  tbody.replaceChildren();
+  for (const [name, val, fn, desc] of rows) {
+    const tr = document.createElement("tr");
+    const tdCode = document.createElement("td");
+    const code = document.createElement("code");
+    code.textContent = String(fn);
+    tdCode.appendChild(code);
+    tr.append(createCell("th", name, "", "row"), createCell("td", val, "num"), tdCode, createCell("td", desc));
+    tbody.appendChild(tr);
+  }
 }
 
 function renderPaper() {
@@ -467,44 +501,53 @@ function renderPaper() {
   ddEl.className = "num " + (p.kill_switch_active ? "neg" : "");
 
   document.getElementById("pap-strategy").value = p.active_strategy;
+  if (document.getElementById("pap-broker") && p.broker_profile) {
+    document.getElementById("pap-broker").value = p.broker_profile;
+  }
   document.getElementById("pap-mdd").value = Math.round(p.max_drawdown_limit * 100);
   document.getElementById("pap-ks").checked = Boolean(p.use_kill_switch);
   document.getElementById("pap-frac").checked = Boolean(p.fractional_shares);
 
   const tbody = document.getElementById("trades-table-body");
+  tbody.replaceChildren();
   if (!p.trades || p.trades.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="8" class="muted">Ingen handler endnu. Tryk på "Kør dagens rebalancering" for at foretage første simulering.</td></tr>`;
+    const tr = document.createElement("tr");
+    const td = createCell("td", 'Ingen handler endnu. Tryk på "Kør dagens rebalancering" for at foretage første simulering.', "muted");
+    td.colSpan = 8;
+    tr.appendChild(td);
+    tbody.appendChild(tr);
     return;
   }
 
-  tbody.innerHTML = p.trades
-    .map(
-      (t) => `
-      <tr>
-        <th scope="row">${t.market_date}</th>
-        <td class="${t.side === "buy" ? "pos" : "neg"}">${t.side === "buy" ? "KØB" : "SALG"}</td>
-        <td class="num">${Number(t.shares).toFixed(4)}</td>
-        <td class="num">${fmtUsd(t.fill_price_usd)}</td>
-        <td class="num">${fmtDkk(t.notional_dkk)}</td>
-        <td class="num">${fmtDkk(t.cost_dkk)} (${fmtDkk(t.shortfall_dkk)})</td>
-        <td class="num">${(Number(t.resulting_weight) * 100).toFixed(1)}%</td>
-        <td>${t.strategy}</td>
-      </tr>`
-    )
-    .join("");
+  for (const t of p.trades) {
+    const tr = document.createElement("tr");
+    tr.append(
+      createCell("th", t.market_date, "", "row"),
+      createCell("td", t.side === "buy" ? "KØB" : "SALG", t.side === "buy" ? "pos" : "neg"),
+      createCell("td", Number(t.shares).toFixed(4), "num"),
+      createCell("td", fmtUsd(t.fill_price_usd), "num"),
+      createCell("td", fmtDkk(t.notional_dkk), "num"),
+      createCell("td", `${fmtDkk(t.cost_dkk)} (K:${Math.round(t.commission_dkk || 0)} FX:${Math.round(t.fx_fee_dkk || 0)})`, "num"),
+      createCell("td", `${(Number(t.resulting_weight) * 100).toFixed(1)}%`, "num"),
+      createCell("td", t.strategy),
+    );
+    tbody.appendChild(tr);
+  }
 }
 
 /* ---------- Data loading ---------- */
 async function loadBacktest(refresh = false) {
   const period = document.getElementById("bt-period").value;
+  const broker = document.getElementById("bt-broker")?.value || "saxo_auto";
   const capital = Number(document.getElementById("bt-capital").value) || 10000;
-  const targetVol = (Number(document.getElementById("bt-vol").value) || 55) / 100;
-  const maxDd = (Number(document.getElementById("bt-mdd").value) || 25) / 100;
+  const targetVol = (Number(document.getElementById("bt-vol").value) || 65) / 100;
+  const maxDd = (Number(document.getElementById("bt-mdd").value) || 28) / 100;
   const useKs = document.getElementById("bt-kill").checked;
   const frac = document.getElementById("bt-frac").checked;
 
   const qs = new URLSearchParams({
     period,
+    broker_profile: broker,
     capital_dkk: String(capital),
     target_vol: String(targetVol),
     max_dd: String(maxDd),
@@ -614,6 +657,7 @@ function initEvents() {
     e.preventDefault();
     try {
       const strategy = document.getElementById("pap-strategy").value;
+      const brokerProfile = document.getElementById("pap-broker")?.value || "saxo_auto";
       const mdd = Number(document.getElementById("pap-mdd").value) / 100;
       const ks = document.getElementById("pap-ks").checked;
       const frac = document.getElementById("pap-frac").checked;
@@ -622,6 +666,7 @@ function initEvents() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           strategy,
+          broker_profile: brokerProfile,
           max_drawdown_limit: mdd,
           use_kill_switch: ks,
           fractional_shares: frac,

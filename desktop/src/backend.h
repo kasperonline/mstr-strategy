@@ -2,9 +2,12 @@
 
 #include <QByteArray>
 #include <QEventLoopLocker>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <QObject>
 #include <QProcess>
 #include <QString>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -25,7 +28,11 @@ class Backend : public QObject {
     Q_PROPERTY(double usddkk READ usddkk NOTIFY dataChanged)
     Q_PROPERTY(QString evalStartDate READ evalStartDate NOTIFY dataChanged)
     Q_PROPERTY(int evalDays READ evalDays NOTIFY dataChanged)
+    Q_PROPERTY(bool dataDegraded READ dataDegraded NOTIFY dataChanged)
+    Q_PROPERTY(QString dataWarningText READ dataWarningText NOTIFY dataChanged)
 
+    Q_PROPERTY(QString brokerProfile READ brokerProfile NOTIFY dataChanged)
+    Q_PROPERTY(QVariantMap broker READ broker NOTIFY dataChanged)
     Q_PROPERTY(QVariantMap quant READ quant NOTIFY dataChanged)
     Q_PROPERTY(QVariantMap paper READ paper NOTIFY dataChanged)
     Q_PROPERTY(QVariantList strategies READ strategies NOTIFY dataChanged)
@@ -59,7 +66,11 @@ public:
     double usddkk() const { return m_usddkk; }
     QString evalStartDate() const { return m_evalStartDate; }
     int evalDays() const { return m_evalDays; }
+    bool dataDegraded() const { return m_dataDegraded; }
+    QString dataWarningText() const { return m_dataWarningText; }
 
+    QString brokerProfile() const { return m_brokerProfile; }
+    QVariantMap broker() const { return m_broker; }
     QVariantMap quant() const { return m_quant; }
     QVariantMap paper() const { return m_paper; }
     QVariantList strategies() const { return m_strategies; }
@@ -71,6 +82,7 @@ public:
     QString chatError() const { return m_chatError; }
 
     Q_INVOKABLE void selectStrategy(int index);
+    Q_INVOKABLE void setBrokerProfile(const QString &brokerId);
     Q_INVOKABLE void refresh(bool forceFresh = true);
     Q_INVOKABLE void rebalanceSelected();
     Q_INVOKABLE void resetPaper(double capitalDkk = 10000.0);
@@ -93,18 +105,22 @@ signals:
     void chatErrorChanged();
 
 private:
-    enum class JobKind { Refresh, Rebalance, Reset };
+    enum class JobKind { Refresh, Rebalance, Reset, BrokerChange };
 
     void runBotCommand(const QStringList &args, JobKind kind);
     void onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus);
     void onProcessError(QProcess::ProcessError error);
+    void onBotTimeout();
     void setBusy(bool value);
     void setStatus(const QString &code, const QString &detail = QString(), bool isError = false);
 
     QString buildNeonPrompt(const QString &userQuestion) const;
     void appendChatMessage(const QString &role, const QString &text);
+    void sendViaGeminiApi(const QString &apiKey, const QString &prompt);
+    void onGeminiReplyFinished();
     void onChatFinished(int exitCode, QProcess::ExitStatus exitStatus);
     void onChatError(QProcess::ProcessError error);
+    void onChatTimeout();
     void setChatBusy(bool value);
     void setChatError(const QString &err);
 
@@ -119,10 +135,14 @@ private:
     QString m_chatCachePath;
 
     QProcess *m_process = nullptr;
+    QTimer *m_botTimer = nullptr;
     std::unique_ptr<QEventLoopLocker> m_locker;
     JobKind m_currentJob = JobKind::Refresh;
 
     QProcess *m_chatProcess = nullptr;
+    QTimer *m_chatTimer = nullptr;
+    QNetworkAccessManager *m_nam = nullptr;
+    QNetworkReply *m_geminiReply = nullptr;
     std::unique_ptr<QEventLoopLocker> m_chatLocker;
 
     bool m_busy = false;
@@ -137,7 +157,11 @@ private:
     double m_usddkk = 6.85;
     QString m_evalStartDate;
     int m_evalDays = 0;
+    bool m_dataDegraded = false;
+    QString m_dataWarningText;
 
+    QString m_brokerProfile = QStringLiteral("saxo_auto");
+    QVariantMap m_broker;
     QVariantMap m_quant;
     QVariantMap m_paper;
     QVariantList m_strategies;

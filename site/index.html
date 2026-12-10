@@ -4,6 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://generativelanguage.googleapis.com; object-src 'none'; base-uri 'none'; form-action 'self'">
   <meta name="robots" content="noindex, nofollow, noarchive, nosnippet, noimageindex">
   <meta name="googlebot" content="noindex, nofollow, noarchive, nosnippet">
   <title>MSTR Strategy | Daglige kvant-anbefalinger</title>
@@ -45,14 +47,31 @@
           <dd id="hdr-fx" class="num">-</dd>
         </div>
       </dl>
+
+      <div class="broker-picker-wrap">
+        <label for="broker-select" class="small-text muted">Mægler</label>
+        <select id="broker-select" class="control-select" aria-label="Vælg dansk mæglerprofil for kurtage og FX">
+          <option value="saxo_auto" selected>Saxo Bank (DKK / ASK)</option>
+          <option value="saxo_usd">Saxo Bank (USD-konto)</option>
+          <option value="nordnet_auto">Nordnet (DKK / ASK)</option>
+          <option value="nordnet_usd">Nordnet (USD-konto)</option>
+        </select>
+      </div>
     </div>
   </header>
 
   <main class="shell">
+    <div id="degraded-banner" class="warning-bar" role="alert" hidden></div>
+
+    <div id="broker-fee-strip" class="fee-strip" aria-live="polite">
+      <span id="broker-fee-label" class="small-text"></span>
+      <span id="broker-tax-note" class="muted small-text">Ekskl. dansk skat (17% ASK lagerbeskatning · 27%/42% aktieindkomst)</span>
+    </div>
+
     <section aria-labelledby="rec-heading">
       <div class="section-bar">
         <h1 id="rec-heading">Daglige købs- og salgsanbefalinger</h1>
-        <span class="muted small-text">Long-only i DKK · Klik på en strategi for instruktion</span>
+        <span class="muted small-text">Long-only i DKK · Next-Day Open (nul look-ahead) · Klik på strategi</span>
       </div>
 
       <div id="strategy-grid" class="strategy-grid" role="list">
@@ -70,6 +89,10 @@
           <div class="guide-row">
             <dt>Handling</dt>
             <dd id="guide-action">Indlæser...</dd>
+          </div>
+          <div class="guide-row">
+            <dt>Kurtage &amp; FX</dt>
+            <dd id="guide-fees" class="num muted">-</dd>
           </div>
           <div class="guide-row">
             <dt>Hvorfor</dt>
@@ -96,7 +119,7 @@
 
     <section class="workbench" aria-label="Analyse, AI-chat og paper trading">
       <div class="tablist-bar" role="tablist" aria-label="Visninger">
-        <button type="button" role="tab" id="tab-backtest" aria-selected="true" tabindex="0">5-års backtest og grafer</button>
+        <button type="button" role="tab" id="tab-backtest" aria-selected="true" tabindex="0">5-års backtest &amp; gebyrer</button>
         <button type="button" role="tab" id="tab-chat" aria-selected="false" tabindex="-1">Gemini AI-chat</button>
         <button type="button" role="tab" id="tab-paper" aria-selected="false" tabindex="-1">Paper-simulator (10.000 DKK)</button>
         <button type="button" role="tab" id="tab-audit" aria-selected="false" tabindex="-1">qtmath-audit og metode</button>
@@ -107,8 +130,8 @@
         <div class="panel-inner">
           <div class="panel-head">
             <div>
-              <h2>Walk-forward backtest over fuld 5-års cyklus</h2>
-              <p id="bt-meta" class="muted">Out-of-sample simulering i DKK med lagget signal (ingen look-ahead), VIX/QQQ makrofilter og realistiske omkostninger.</p>
+              <h2>Walk-forward backtest over 5-års cyklus (Next-Day Open)</h2>
+              <p id="bt-meta" class="muted">Ærlig Next-Day Open simulering i DKK (nul look-ahead), hele aktier, mark-to-market drift samt dansk kurtage og FX-gebyr.</p>
             </div>
             <div class="segmented" role="radiogroup" aria-label="Grafvisning">
               <label class="seg-option">
@@ -136,24 +159,44 @@
 
           <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="bt-table-caption">
             <table class="data-table bt-table">
-              <caption id="bt-table-caption">5-års out-of-sample strategi-sammenligning (10.000 DKK startkapital, long-only)</caption>
+              <caption id="bt-table-caption">5-års out-of-sample strategi-sammenligning efter valgt mæglers kurtage &amp; FX (10.000 DKK startkapital)</caption>
               <thead>
                 <tr>
                   <th scope="col">Strategi</th>
                   <th scope="col" class="num">Slutværdi</th>
                   <th scope="col" class="num">Afkast</th>
-                  <th scope="col" class="num">CAGR</th>
                   <th scope="col" class="num">Sharpe</th>
-                  <th scope="col" class="num">t-stat (p)</th>
-                  <th scope="col" class="num">DSR</th>
+                  <th scope="col" class="num">DSR (20)</th>
                   <th scope="col" class="num">Max DD</th>
-                  <th scope="col" class="num">VaR 95%</th>
+                  <th scope="col" class="num">Emp. VaR 99%</th>
                   <th scope="col" class="num">Handler</th>
-                  <th scope="col" class="num">Omk.</th>
+                  <th scope="col" class="num">Kurtage</th>
+                  <th scope="col" class="num">FX-gebyr</th>
+                  <th scope="col" class="num">Total omk.</th>
                 </tr>
               </thead>
               <tbody id="bt-table-body">
                 <tr><td colspan="11" class="muted">Indlæser backtest...</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="broker-table-caption">
+            <table class="data-table broker-table">
+              <caption id="broker-table-caption">Saxo Bank vs. Nordnet (5 år for valgt strategi med 10.000 DKK startkapital)</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Dansk mæglerprofil</th>
+                  <th scope="col">Prisstruktur (USA / Nasdaq)</th>
+                  <th scope="col" class="num">Slutværdi</th>
+                  <th scope="col" class="num">Afkast</th>
+                  <th scope="col" class="num">Kurtage</th>
+                  <th scope="col" class="num">FX-gebyr</th>
+                  <th scope="col" class="num">Samlede omk.</th>
+                </tr>
+              </thead>
+              <tbody id="broker-table-body">
+                <tr><td colspan="7" class="muted">Indlæser mæglersammenligning...</td></tr>
               </tbody>
             </table>
           </div>
@@ -166,7 +209,7 @@
           <div class="panel-head">
             <div>
               <h2>Spørg Google Gemini om dagens MSTR-signaler</h2>
-              <p class="muted">Brug din egen gratis Google AI Studio API-nøgle. Nøglen gemmes kun i din egen browser (localStorage) og sendes direkte til Google uden nogen mellemserver.</p>
+              <p class="muted">Brug din egen gratis Google AI Studio API-nøgle. Nøglen gemmes kun midlertidigt i denne browser-fane (<code>sessionStorage</code>) og sendes direkte i en HTTP-header til Google.</p>
             </div>
             <div class="chat-controls">
               <label class="sr-only" for="gemini-model">Vælg Gemini-model</label>
@@ -183,15 +226,15 @@
           <div id="chat-key-banner" class="key-setup-box">
             <div>
               <strong>Tilføj din gratis Gemini API-nøgle for at chatte live</strong>
-              <p class="muted small-text">Opret en gratis nøgle på <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">aistudio.google.com/apikey</a> og indsæt den her. Den forlader kun din browser direkte til Googles Gemini API.</p>
+              <p class="muted small-text">Opret en gratis nøgle på <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">aistudio.google.com/apikey</a>. Nøglen ryddes automatisk når du lukker fanen.</p>
             </div>
             <button type="button" id="btn-setup-key-cta" class="btn-primary">Indsæt API-nøgle</button>
           </div>
 
           <div id="chat-starters" class="starter-row" hidden>
-            <button type="button" class="btn-secondary starter-btn" data-prompt="Giv mig dagens korte råd ud fra dagens tal: hvad bør jeg konkret gøre med 10.000 kr. i dag, hvorfor siger strategierne det, og hvad skal jeg holde øje med i morgen?">Giv mig dagens råd</button>
-            <button type="button" class="btn-secondary starter-btn" data-prompt="Hvorfor anbefaler strategierne præcis denne vægt i dag, og hvordan spiller VIX, Options IV og MSTR/BTC spreadet ind?">Hvorfor anbefaler modellen dette?</button>
-            <button type="button" class="btn-secondary starter-btn" data-prompt="Hvilken af de 4 strategier passer bedst til 10.000 kr. long-only over en hel Bitcoin-cyklus, og hvad er forskellen på dem?">Hvilken strategi passer bedst til 10.000 kr.?</button>
+            <button type="button" class="btn-secondary starter-btn" data-prompt="Giv mig dagens korte råd ud fra dagens tal: hvad bør jeg konkret gøre med 10.000 kr. ved næste åbning, hvad koster kurtage og FX, og hvad skal jeg holde øje med i morgen?">Giv mig dagens råd</button>
+            <button type="button" class="btn-secondary starter-btn" data-prompt="Hvorfor anbefaler strategierne præcis denne vægt i dag, og hvordan spiller VIX, Options IV og 120d MSTR/BTC spreadet ind?">Hvorfor anbefaler modellen dette?</button>
+            <button type="button" class="btn-secondary starter-btn" data-prompt="Sammenlign Saxo Bank og Nordnet (DKK/ASK vs USD-konto) for de 4 strategier på 10.000 kr. Hvilken strategi giver mest mening efter gebyrer?">Saxo vs. Nordnet på 10.000 kr.</button>
           </div>
 
           <div id="chat-log" class="chat-log" aria-live="polite"></div>
@@ -200,7 +243,7 @@
 
           <form id="chat-form" class="chat-composer">
             <label class="sr-only" for="chat-input">Skriv dit spørgsmål til Gemini</label>
-            <input id="chat-input" type="text" placeholder="Spørg Gemini om MSTR, risiko, Options IV eller strategierne..." autocomplete="off">
+            <input id="chat-input" type="text" placeholder="Spørg Gemini om MSTR, kurtage/FX, risiko eller strategierne..." autocomplete="off">
             <button type="submit" id="btn-send-chat" class="btn-primary">Send</button>
           </form>
         </div>
@@ -212,7 +255,7 @@
           <div class="panel-head">
             <div>
               <h2>Din personlige paper-konto (gemt lokalt i browseren)</h2>
-              <p class="muted">Test dagens anbefalinger med 10.000 DKK uden risiko. Din konto gemmes kun på din egen enhed i browserens localStorage.</p>
+              <p id="paper-fee-desc" class="muted">Test dagens anbefalinger med 10.000 DKK i hele aktier inkl. valgte danske mæglergebyrer (kurtage + FX + 15% deadband).</p>
             </div>
             <div class="paper-actions">
               <button type="button" id="btn-rebalance" class="btn-primary">Rebalancer til valgt strategi</button>
@@ -233,54 +276,55 @@
             </div>
             <div class="paper-kpi">
               <span class="muted small-text">MSTR-beholdning</span>
-              <strong id="pap-shares" class="num">0,0000 stk.</strong>
+              <strong id="pap-shares" class="num">0 stk.</strong>
             </div>
             <div class="paper-kpi">
               <span class="muted small-text">Samlet P&amp;L</span>
               <strong id="pap-pnl" class="num">0,00 kr. (0,0%)</strong>
             </div>
             <div class="paper-kpi">
-              <span class="muted small-text">Aktuel / Målvægt</span>
-              <strong id="pap-weights" class="num">0,0% / 0,0%</strong>
+              <span class="muted small-text">Betalt kurtage / FX</span>
+              <strong id="pap-fees" class="num">0 kr. / 0 kr.</strong>
             </div>
           </div>
 
           <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="trades-caption">
             <table class="data-table trades-table">
-              <caption id="trades-caption">Dine simulerede paper-handler (inkl. 0,28% spread, kurtage og valutaveksling)</caption>
+              <caption id="trades-caption">Dine simulerede paper-handler (hele aktier inkl. dansk kurtage, FX-gebyr og spread)</caption>
               <thead>
                 <tr>
                   <th scope="col">Dato</th>
                   <th scope="col">Side</th>
-                  <th scope="col" class="num">Antal</th>
+                  <th scope="col" class="num">Stk.</th>
                   <th scope="col" class="num">Kurs (USD)</th>
                   <th scope="col" class="num">Beløb (DKK)</th>
-                  <th scope="col" class="num">Omkostning</th>
+                  <th scope="col" class="num">Kurtage</th>
+                  <th scope="col" class="num">FX-gebyr</th>
                   <th scope="col" class="num">Ny vægt</th>
                   <th scope="col">Strategi</th>
                 </tr>
               </thead>
               <tbody id="trades-body">
-                <tr><td colspan="8" class="muted">Ingen handler endnu. Vælg en strategi ovenfor og tryk på "Rebalancer til valgt strategi".</td></tr>
+                <tr><td colspan="9" class="muted">Ingen handler endnu. Vælg en strategi ovenfor og tryk på "Rebalancer til valgt strategi".</td></tr>
               </tbody>
             </table>
           </div>
         </div>
       </div>
 
-      <!-- TAB 3: QTMATH AUDIT -->
+      <!-- TAB 4: QTMATH AUDIT -->
       <div role="tabpanel" id="panel-audit" aria-labelledby="tab-audit" hidden="until-found">
         <div class="panel-inner">
           <div class="panel-head">
             <div>
               <h2>Statistisk audit og qtmath-formler</h2>
-              <p class="muted">Alle nøgletal er beregnet direkte med testede funktioner fra <a href="https://github.com/51bodila/quant-trading-math" target="_blank" rel="noopener noreferrer">51bodila/quant-trading-math</a> og opdateres automatisk hver børsdag via GitHub Actions.</p>
+              <p class="muted">Alle nøgletal er beregnet direkte med testede funktioner fra <a href="https://github.com/51bodila/quant-trading-math" target="_blank" rel="noopener noreferrer">51bodila/quant-trading-math</a> med Next-Day Open eksekvering (nul look-ahead) og danske mæglergebyrer.</p>
             </div>
           </div>
 
           <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="audit-caption">
             <table class="data-table audit-table">
-              <caption id="audit-caption">Statistisk validitet for valgt strategi</caption>
+              <caption id="audit-caption">Statistisk validitet og fat-tail risiko for valgt strategi</caption>
               <thead>
                 <tr>
                   <th scope="col">Måling</th>
@@ -300,7 +344,7 @@
   </main>
 
   <footer class="footer">
-    <p>Kun til uddannelse og paper trading. Ikke finansiel rådgivning. Automatisk dagligt opdateret med <code>qtmath</code>.</p>
+    <p>Kun til uddannelse og paper trading. Ikke finansiel rådgivning. Next-Day Open backtest inkl. Saxo/Nordnet kurtage &amp; FX (ekskl. dansk skat).</p>
   </footer>
 
   <dialog id="reset-dialog" aria-labelledby="reset-dialog-title" closedby="any">
@@ -314,7 +358,7 @@
 
   <dialog id="key-dialog" aria-labelledby="key-dialog-title" closedby="any">
     <h1 id="key-dialog-title">Din Gemini API-nøgle</h1>
-    <p class="muted small-text">Gemmes kun i din browsers <code>localStorage</code> og sendes udelukkende direkte til Google Gemini API. Hent en gratis nøgle på <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">aistudio.google.com/apikey</a>.</p>
+    <p class="muted small-text">Gemmes kun i denne fanes <code>sessionStorage</code> (slettes når fanen lukkes) og sendes kun i <code>x-goog-api-key</code>-headeren direkte til Google Gemini API. Hent en gratis nøgle på <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">aistudio.google.com/apikey</a>.</p>
     <form id="key-dialog-form" method="dialog" class="dialog-form">
       <label class="field-stack">
         <span>Gemini API-nøgle</span>
@@ -323,7 +367,7 @@
       <div class="dialog-actions">
         <button type="submit" value="remove" class="btn-ghost">Fjern nøgle</button>
         <button type="submit" value="cancel" class="btn-secondary">Annuller</button>
-        <button type="submit" value="save" class="btn-primary">Gem lokalt</button>
+        <button type="submit" value="save" class="btn-primary">Gem for session</button>
       </div>
     </form>
   </dialog>

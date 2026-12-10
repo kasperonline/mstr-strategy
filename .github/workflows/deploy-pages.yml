@@ -4,8 +4,8 @@ on:
   push:
     branches: [main]
   schedule:
-    # Runs Monday-Friday at 21:30 UTC (after US market close)
-    - cron: "30 21 * * 1-5"
+    # Runs Monday-Friday at 23:00 UTC (after full US market close & Yahoo settlement)
+    - cron: "0 23 * * 1-5"
   workflow_dispatch:
 
 permissions:
@@ -15,7 +15,7 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -31,13 +31,13 @@ jobs:
 
       - name: Install bot dependencies
         working-directory: bot
-        run: uv sync --no-dev
+        run: uv sync --frozen --no-dev
 
       - name: Refresh 5-year quant backtest and daily signals
         working-directory: bot
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: uv run mstr-bot export-site --period 5y --capital 10000 --refresh --out ../site/data
+        run: uv run mstr-bot export-site --period 5y --capital 10000 --broker saxo_auto --refresh --out ../site/data
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5

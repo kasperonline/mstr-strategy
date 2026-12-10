@@ -1,15 +1,22 @@
-"""Walk-forward causal backtester with qtmath microstructure costs and risk controls."""
+"""Zero-look-ahead walk-forward backtester with Next-Day Open execution and Danish broker fees."""
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
 import qtmath as qm
 
-from .config import STRATEGY_IDS, STRATEGY_LABELS, BotConfig
+from .config import (
+    BROKER_PROFILE_IDS,
+    BROKER_PROFILES,
+    STRATEGY_IDS,
+    STRATEGY_LABELS,
+    BotConfig,
+    calculate_broker_fee_dkk,
+)
 from .quant import compute_strategy_audit
 from .strategies import generate_all_strategy_weights
 
@@ -26,6 +33,9 @@ class BacktestStrategyResult:
     kill_switch_triggers: int
     total_trades: int
     total_cost_dkk: float
+    total_commission_dkk: float
+    total_fx_fee_dkk: float
+    total_slippage_dkk: float
     avg_exposure_pct: float
 
     def to_dict(self) -> dict:
@@ -40,19 +50,22 @@ class BacktestStrategyResult:
             "kill_switch_triggers": self.kill_switch_triggers,
             "total_trades": self.total_trades,
             "total_cost_dkk": round(self.total_cost_dkk, 2),
+            "total_commission_dkk": round(self.total_commission_dkk, 2),
+            "total_fx_fee_dkk": round(self.total_fx_fee_dkk, 2),
+            "total_slippage_dkk": round(self.total_slippage_dkk, 2),
             "avg_exposure_pct": round(self.avg_exposure_pct, 1),
         }
 
 
-def _estimate_execution_cost_rate(
+def _estimate_microstructure_slippage(
     mstr_usd: float,
     order_shares: float,
     daily_volume: float,
     daily_vol: float,
     cfg: BotConfig,
 ) -> float:
-    """One-way proportional execution cost combining Level 9 spread + impact + FX/commission."""
-    half_spread = cfg.spread_bps / 2.0
+    """One-way market microstructure slippage (Level 9 half-spread + sqrt impact)."""
+    half_spread = cfg.broker.spread_bps / 2.0
     bid = mstr_usd * (1.0 - half_spread / 1e4)
     ask = mstr_usd * (1.0 + half_spread / 1e4)
     half_spread_bps = float(qm.microstructure.half_spread_cost_bps(bid, ask))
@@ -65,8 +78,7 @@ def _estimate_execution_cost_rate(
             y=cfg.impact_y,
         )
     )
-    broker_bps = cfg.fx_fee_bps + cfg.commission_bps
-    return (half_spread_bps + broker_bps) / 1e4 + impact_frac
+    return half_spread_bps / 1e4 + impact_frac
 
 
 def _simulate_single_strategy(
@@ -76,135 +88,239 @@ def _simulate_single_strategy(
     strategy: str,
     cfg: BotConfig,
     start_idx: int,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int, float]:
-    """Simulate DKK equity curve strictly causally with lag_signal(lag=1) and costs."""
-    mstr_dkk = df["mstr_dkk"].to_numpy(dtype=float)
-    mstr_usd = df["mstr_close"].to_numpy(dtype=float)
-    volumes = df["mstr_volume"].to_numpy(dtype=float)
-    n = len(df)
+) -> dict:
+    """Simulate DKK cash+shares portfolio strictly causally at Next-Day Open with Danish fees.
 
-    # Anti-look-ahead: signal computed at day t becomes active position on day t+1
-    lagged = qm.research.lag_signal(raw_weights, lag=1)
-    if strategy == "buy_and_hold":
-        lagged[start_idx:] = 1.0
-
-    # Slice to out-of-sample walk-forward period so Buy & Hold and strategies start on the exact same date
-    mstr_dkk_eval = mstr_dkk[start_idx:]
-    mstr_usd_eval = mstr_usd[start_idx:]
-    vol_eval = volumes[start_idx:]
-    gvol_eval = garch_vols[start_idx:]
-    w_eval = np.clip(lagged[start_idx:], 0.0, 1.0)
-    m = len(mstr_dkk_eval)
-
-    # Daily DKK simple returns of holding MSTR
-    dkk_rets = np.concatenate([[0.0], qm.time_series.simple_returns(mstr_dkk_eval)])
-    sma20 = pd.Series(mstr_usd).rolling(20, min_periods=10).mean().to_numpy()[start_idx:]
-    sma60 = pd.Series(mstr_usd).rolling(60, min_periods=20).mean().to_numpy()[start_idx:]
-    vix_eval = (
-        df["vix_close"].to_numpy(dtype=float)[start_idx:]
-        if "vix_close" in df.columns
-        else np.full(m, 20.0)
+    Zero-look-ahead guarantees:
+    - Decision at Open[i] uses ONLY data strictly from bar i-1 or earlier:
+      raw_weights[i-1], garch_vols[i-1], mstr_close[i-1], sma20[i-1], sma60[i-1], vix[i-1].
+    - Trade executes at mstr_open[i] / mstr_open_dkk[i] with real mark-to-market share drift.
+    - Exact Saxo/Nordnet commission (with minimum kurtage) + FX fee + microstructure slippage.
+    - 0% cash yield (matching Saxo/Nordnet ASK & paper.py).
+    """
+    mstr_close = df["mstr_close"].to_numpy(dtype=float)
+    mstr_open = (
+        df["mstr_open"].to_numpy(dtype=float)
+        if "mstr_open" in df.columns
+        else mstr_close.copy()
     )
+    usddkk_all = df["usddkk"].to_numpy(dtype=float)
+    mstr_dkk_close = df["mstr_dkk"].to_numpy(dtype=float)
+    mstr_dkk_open = (
+        df["mstr_open_dkk"].to_numpy(dtype=float)
+        if "mstr_open_dkk" in df.columns
+        else mstr_open * usddkk_all
+    )
+    volumes = df["mstr_volume"].to_numpy(dtype=float)
+    vix_all = df["vix_close"].to_numpy(dtype=float) if "vix_close" in df.columns else np.full(len(df), 20.0)
+    sma20_all = pd.Series(mstr_close).rolling(20, min_periods=10).mean().to_numpy()
+    sma60_all = pd.Series(mstr_close).rolling(60, min_periods=20).mean().to_numpy()
+
+    n = len(df)
+    # Clamp start_idx >= 1 so [i-1] is always valid
+    s0 = max(1, start_idx)
+    m = n - s0
 
     equity = np.empty(m, dtype=float)
     executed_w = np.zeros(m, dtype=float)
     daily_strat_rets = np.zeros(m, dtype=float)
 
-    eq = float(cfg.initial_capital_dkk)
-    peak = eq
-    current_w = 0.0
+    cash_dkk = float(cfg.initial_capital_dkk)
+    shares = 0.0
+    peak_eq = cash_dkk
+    prev_eq = cash_dkk
+
     kill_active = False
     kill_triggers = 0
     total_trades = 0
-    total_cost_dkk = 0.0
+    total_commission_dkk = 0.0
+    total_fx_fee_dkk = 0.0
+    total_slippage_dkk = 0.0
 
-    for t in range(m):
-        desired_w = float(w_eval[t])
+    for k in range(m):
+        i = s0 + k  # Index into full df
+        prev = i - 1  # Strictly prior bar known BEFORE Open[i]
 
-        # Apply kill-switch only to active quant strategies (never to Buy & Hold benchmark)
+        open_usd = float(mstr_open[i])
+        open_dkk = float(mstr_dkk_open[i])
+        usddkk = float(usddkk_all[i])
+
+        # Mark portfolio to Open[i] BEFORE trading (captures true mark-to-market weight drift!)
+        eq_open = cash_dkk + shares * open_dkk
+        peak_eq = max(peak_eq, eq_open)
+        current_w = (shares * open_dkk / eq_open) if eq_open > 0 else 0.0
+
+        # Strictly causal signal from close of bar [i-1]
+        desired_w = 1.0 if strategy == "buy_and_hold" else float(np.clip(raw_weights[prev], 0.0, 1.0))
+
+        # Strictly causal kill-switch checked ONLY on [i-1] metrics before trading at Open[i]
         if cfg.use_kill_switch and strategy != "buy_and_hold":
-            dd = (peak - eq) / peak if peak > 0 else 0.0
-            ann_vol = qm.time_series.annualize_vol(max(float(gvol_eval[t]), 0.01))
+            dd = (peak_eq - eq_open) / peak_eq if peak_eq > 0 else 0.0
+            ann_vol_prev = qm.time_series.annualize_vol(max(float(garch_vols[prev]), 0.01))
             if not kill_active and dd >= cfg.max_drawdown_limit:
                 kill_active = True
                 kill_triggers += 1
             elif kill_active:
-                # Re-enable once volatility cools OR clear uptrend resumes with calm VIX
-                calm_vol = ann_vol <= cfg.target_annual_vol * 1.45 and mstr_usd_eval[t] > sma20[t]
-                bull_breakout = (
-                    mstr_usd_eval[t] > sma20[t]
-                    and sma20[t] > sma60[t]
-                    and float(vix_eval[t]) < cfg.vix_caution
-                )
+                s20_ok = np.isfinite(sma20_all[prev]) and mstr_close[prev] > sma20_all[prev]
+                s60_ok = np.isfinite(sma60_all[prev]) and np.isfinite(sma20_all[prev]) and sma20_all[prev] > sma60_all[prev]
+                calm_vol = ann_vol_prev <= cfg.target_annual_vol * 1.45 and s20_ok
+                bull_breakout = s20_ok and s60_ok and float(vix_all[prev]) < cfg.vix_caution
                 if calm_vol or bull_breakout:
                     kill_active = False
-                    peak = eq  # Reset high-water mark after deliberate risk reset
+                    peak_eq = eq_open  # Reset high-water mark after deliberate risk reset
             if kill_active:
                 desired_w = 0.0
 
-        # Avoid churning on tiny weight changes unless exiting to 0 or entering from 0
-        delta_w = abs(desired_w - current_w)
-        if (
-            strategy != "buy_and_hold"
-            and delta_w < cfg.min_rebalance_delta
-            and desired_w > 0.0
-            and current_w > 0.0
-        ):
-            desired_w = current_w
-            delta_w = 0.0
+        # Deadband buffer avoids churning on tiny drifts (except full exit or initial entry)
+        delta_w = desired_w - current_w
+        should_trade = (
+            (strategy == "buy_and_hold" and k == 0)
+            or abs(delta_w) >= cfg.min_rebalance_delta
+            or (desired_w == 0.0 and shares > 1e-8)
+            or (current_w == 0.0 and desired_w >= 0.05)
+        )
 
-        # Optional whole-share discretization for realistic 10.000 DKK retail simulation
-        if not cfg.fractional_shares and eq > 0 and mstr_dkk_eval[t] > 0:
-            target_shares = math.floor((eq * desired_w) / mstr_dkk_eval[t])
-            desired_w = float(np.clip((target_shares * mstr_dkk_eval[t]) / eq, 0.0, 1.0))
-            delta_w = abs(desired_w - current_w)
+        if should_trade and eq_open > 0.0 and open_dkk > 0.0:
+            target_shares = (eq_open * desired_w) / open_dkk
+            if not cfg.fractional_shares:
+                target_shares = float(math.floor(target_shares))
 
-        trade_cost_frac = 0.0
-        if delta_w > 1e-6:
-            trade_notional_dkk = eq * delta_w
-            order_shares = trade_notional_dkk / max(mstr_dkk_eval[t], 1e-6)
-            cost_rate = _estimate_execution_cost_rate(
-                mstr_usd=float(mstr_usd_eval[t]),
-                order_shares=order_shares,
-                daily_volume=float(vol_eval[t]),
-                daily_vol=float(gvol_eval[t]),
-                cfg=cfg,
-            )
-            trade_cost_frac = delta_w * cost_rate
-            total_cost_dkk += eq * trade_cost_frac
-            total_trades += 1
-            current_w = desired_w
+            delta_shares = target_shares - shares
+            if delta_shares < -shares:
+                delta_shares = -shares
 
-        # Apply daily return (bar 0 is initial entry day -> only entry cost, no prior return)
-        if t == 0:
-            r_net = -trade_cost_frac
-        else:
-            cash_rate = (1.0 - current_w) * (cfg.risk_free_annual / 252.0) * 0.5  # conservative DKK cash yield
-            r_net = current_w * float(dkk_rets[t]) + cash_rate - trade_cost_frac
+            order_notional_est = abs(delta_shares) * open_dkk
+            # Avoid micro-orders smaller than 100 DKK unless closing the entire position
+            is_full_exit = desired_w == 0.0 and shares > 1e-8
+            if order_notional_est >= 100.0 or is_full_exit:
+                side = "buy" if delta_shares > 0 else "sell"
+                qty = abs(delta_shares)
 
-        eq = max(eq * (1.0 + r_net), 1.0)
-        peak = max(peak, eq)
-        equity[t] = eq
-        executed_w[t] = current_w
-        daily_strat_rets[t] = r_net
+                slip_frac = _estimate_microstructure_slippage(
+                    mstr_usd=open_usd,
+                    order_shares=qty,
+                    daily_volume=float(volumes[prev]),
+                    daily_vol=float(garch_vols[prev]),
+                    cfg=cfg,
+                )
+                fill_dkk = open_dkk * (1.0 + slip_frac) if side == "buy" else open_dkk * (1.0 - slip_frac)
 
-    peaks = np.maximum.accumulate(equity)
-    dd_pct = ((peaks - equity) / peaks) * 100.0
-    return equity, dd_pct, executed_w, daily_strat_rets, kill_triggers, total_trades, total_cost_dkk
+                if side == "buy":
+                    # Reserve enough cash for both proportional FX/commission AND minimum kurtage
+                    prof = cfg.broker
+                    min_comm_dkk = max(prof.min_commission_dkk, prof.min_commission_usd * max(usddkk, 1.0))
+                    prop_rate = (prof.commission_bps + prof.fx_fee_bps) / 1e4
+                    max_qty_prop = cash_dkk / (fill_dkk * (1.0 + prop_rate))
+                    max_qty_min = max(0.0, (cash_dkk - min_comm_dkk)) / (fill_dkk * (1.0 + prof.fx_fee_bps / 1e4))
+                    max_affordable = min(max_qty_prop, max_qty_min)
+                    if not cfg.fractional_shares:
+                        max_affordable = float(math.floor(max_affordable))
+                    qty = min(qty, max(0.0, max_affordable))
+
+                if qty > 1e-8:
+                    notional_dkk = qty * fill_dkk
+                    fee = calculate_broker_fee_dkk(notional_dkk, usddkk, cfg.broker_profile)
+                    comm_dkk = float(fee["commission_dkk"])
+                    fx_dkk = float(fee["fx_fee_dkk"])
+                    broker_fee = float(fee["total_broker_fee_dkk"])
+                    slip_dkk = qty * abs(fill_dkk - open_dkk)
+
+                    if side == "buy":
+                        total_outflow = notional_dkk + broker_fee
+                        if total_outflow <= cash_dkk + 1e-6:
+                            shares += qty
+                            cash_dkk = max(0.0, cash_dkk - total_outflow)
+                            total_commission_dkk += comm_dkk
+                            total_fx_fee_dkk += fx_dkk
+                            total_slippage_dkk += slip_dkk
+                            total_trades += 1
+                    else:
+                        proceeds = max(0.0, notional_dkk - broker_fee)
+                        shares = max(0.0, shares - qty)
+                        cash_dkk += proceeds
+                        if shares < 1e-8:
+                            shares = 0.0
+                        total_commission_dkk += comm_dkk
+                        total_fx_fee_dkk += fx_dkk
+                        total_slippage_dkk += slip_dkk
+                        total_trades += 1
+
+        # Record exposure held during bar i (after Open[i] rebalance)
+        eq_after_open = cash_dkk + shares * open_dkk
+        held_w = (shares * open_dkk / eq_after_open) if eq_after_open > 0 else 0.0
+        executed_w[k] = held_w
+
+        # Mark-to-market at end of holding period: Open[i+1] (or Close[i] on the very last bar)
+        mark_dkk = float(mstr_dkk_open[i + 1]) if (i + 1) < n else float(mstr_dkk_close[i])
+        eq_end = max(cash_dkk + shares * mark_dkk, 1.0)
+        peak_eq = max(peak_eq, eq_end)
+
+        daily_strat_rets[k] = (eq_end / prev_eq - 1.0) if prev_eq > 0 else 0.0
+        prev_eq = eq_end
+        equity[k] = eq_end
+
+    peaks = np.maximum.accumulate(np.concatenate([[cfg.initial_capital_dkk], equity]))[1:]
+    dd_pct = ((peaks - equity) / np.maximum(peaks, 1e-9)) * 100.0
+    total_cost_dkk = total_commission_dkk + total_fx_fee_dkk + total_slippage_dkk
+
+    return {
+        "equity": equity,
+        "dd_pct": dd_pct,
+        "executed_w": executed_w,
+        "daily_rets": daily_strat_rets,
+        "kill_triggers": kill_triggers,
+        "total_trades": total_trades,
+        "total_cost_dkk": total_cost_dkk,
+        "total_commission_dkk": total_commission_dkk,
+        "total_fx_fee_dkk": total_fx_fee_dkk,
+        "total_slippage_dkk": total_slippage_dkk,
+    }
+
+
+def _build_broker_comparison(
+    df: pd.DataFrame,
+    all_w: dict,
+    cfg: BotConfig,
+    strategies: tuple[str, ...],
+    start_idx: int,
+) -> dict[str, dict]:
+    """Compare 5y final equity and total Danish broker fees across Saxo & Nordnet profiles."""
+    comparison: dict[str, dict] = {}
+    garch_vols = all_w["_garch_vols"]
+    for bid in BROKER_PROFILE_IDS:
+        bcfg = replace(cfg, broker_profile=bid)
+        strat_rows: dict[str, dict] = {}
+        for strat in strategies:
+            sim = _simulate_single_strategy(df, all_w[strat], garch_vols, strat, bcfg, start_idx=start_idx)
+            final_eq = float(sim["equity"][-1])
+            ret_pct = (final_eq / cfg.initial_capital_dkk - 1.0) * 100.0
+            strat_rows[strat] = {
+                "final_equity_dkk": round(final_eq, 2),
+                "total_return_pct": round(ret_pct, 2),
+                "total_trades": int(sim["total_trades"]),
+                "total_cost_dkk": round(float(sim["total_cost_dkk"]), 2),
+                "total_commission_dkk": round(float(sim["total_commission_dkk"]), 2),
+                "total_fx_fee_dkk": round(float(sim["total_fx_fee_dkk"]), 2),
+                "total_slippage_dkk": round(float(sim["total_slippage_dkk"]), 2),
+            }
+        prof = BROKER_PROFILES[bid]
+        comparison[bid] = {
+            "profile": prof.to_dict(),
+            "strategies": strat_rows,
+        }
+    return comparison
 
 
 def run_backtest_suite(
     df: pd.DataFrame,
     config: BotConfig | None = None,
     strategies: tuple[str, ...] = STRATEGY_IDS,
+    precomputed_weights: dict | None = None,
+    include_broker_comparison: bool = True,
 ) -> dict:
-    """Run all strategies over the exact same out-of-sample walk-forward period.
-
-    Computes cross-strategy Sharpe dispersion so ``deflated_sharpe_ratio`` reflects
-    genuine multiple-testing correction across the strategies evaluated.
-    """
+    """Run all strategies strictly out-of-sample with Next-Day Open execution & Danish fees."""
     cfg = config or BotConfig()
-    all_w = generate_all_strategy_weights(df, cfg)
+    all_w = precomputed_weights if precomputed_weights is not None else generate_all_strategy_weights(df, cfg)
     garch_vols = all_w["_garch_vols"]
     zscores = all_w["_zscores"]
     bull_probs = all_w["_bull_probs"]
@@ -213,18 +329,20 @@ def run_backtest_suite(
     start_idx = min(cfg.train_window, max(60, n // 2))
     if start_idx >= n - 10:
         start_idx = max(1, n // 3)
+    start_idx = max(1, start_idx)
 
     eval_dates = [pd.Timestamp(d).strftime("%Y-%m-%d") for d in df.index[start_idx:]]
-    btc_eval = df["pair_close"].to_numpy(dtype=float)[start_idx:]
-    btc_rets = np.concatenate([[0.0], qm.time_series.simple_returns(btc_eval)])
+    # Currency-matched BTC-DKK returns for accurate DKK beta/alpha vs Bitcoin
+    btc_dkk = (df["pair_close"].to_numpy(dtype=float) * df["usddkk"].to_numpy(dtype=float))[start_idx:]
+    btc_dkk_rets = np.concatenate([[0.0], qm.time_series.simple_returns(btc_dkk)])
 
-    raw_runs: dict[str, tuple] = {}
+    raw_runs: dict[str, dict] = {}
     daily_sharpes: list[float] = []
 
     for strat in strategies:
-        res = _simulate_single_strategy(df, all_w[strat], garch_vols, strat, cfg, start_idx=start_idx)
-        raw_runs[strat] = res
-        strat_rets = res[3]
+        sim = _simulate_single_strategy(df, all_w[strat], garch_vols, strat, cfg, start_idx=start_idx)
+        raw_runs[strat] = sim
+        strat_rets = sim["daily_rets"]
         if strat_rets.size >= 5 and float(np.std(strat_rets, ddof=1)) > 1e-10:
             daily_sharpes.append(qm.risk.sharpe_ratio(strat_rets, rf=cfg.risk_free_annual / 252.0))
 
@@ -233,11 +351,13 @@ def run_backtest_suite(
 
     results: dict[str, dict] = {}
     for strat in strategies:
-        equity, dd_pct, exec_w, strat_rets, kill_triggers, total_trades, total_cost_dkk = raw_runs[strat]
+        sim = raw_runs[strat]
         metrics = compute_strategy_audit(
-            equity_dkk=equity,
-            daily_returns=strat_rets,
-            btc_returns=btc_rets,
+            equity_dkk=sim["equity"],
+            daily_returns=sim["daily_rets"],
+            btc_dkk_returns=btc_dkk_rets,
+            initial_capital_dkk=cfg.initial_capital_dkk,
+            executed_weights=sim["executed_w"],
             rf_annual=cfg.risk_free_annual,
             confidence=cfg.var_confidence,
             n_trials=len(strategies),
@@ -248,22 +368,31 @@ def run_backtest_suite(
             label=STRATEGY_LABELS[strat],
             metrics=metrics,
             dates=eval_dates,
-            equity_dkk=equity.tolist(),
-            drawdown_pct=dd_pct.tolist(),
-            weights=exec_w.tolist(),
-            kill_switch_triggers=kill_triggers,
-            total_trades=total_trades,
-            total_cost_dkk=total_cost_dkk,
-            avg_exposure_pct=float(np.mean(exec_w) * 100.0),
+            equity_dkk=sim["equity"].tolist(),
+            drawdown_pct=sim["dd_pct"].tolist(),
+            weights=sim["executed_w"].tolist(),
+            kill_switch_triggers=sim["kill_triggers"],
+            total_trades=sim["total_trades"],
+            total_cost_dkk=sim["total_cost_dkk"],
+            total_commission_dkk=sim["total_commission_dkk"],
+            total_fx_fee_dkk=sim["total_fx_fee_dkk"],
+            total_slippage_dkk=sim["total_slippage_dkk"],
+            avg_exposure_pct=float(np.mean(sim["executed_w"]) * 100.0),
         )
         results[strat] = bt.to_dict()
 
-    # Best active (non-benchmark) strategy by annualized Sharpe
     active_strats = [s for s in strategies if s != "buy_and_hold"]
-    best_active = max(active_strats, key=lambda s: results[s]["metrics"]["sharpe_annual"]) if active_strats else strategies[0]
+    best_active = (
+        max(active_strats, key=lambda s: results[s]["metrics"]["sharpe_annual"])
+        if active_strats
+        else strategies[0]
+    )
 
-    return {
+    payload = {
         "config": cfg.to_dict(),
+        "execution_model": "next_day_open_zero_lookahead",
+        "broker_profile": cfg.broker_profile,
+        "broker": cfg.broker.to_dict(),
         "eval_start_date": eval_dates[0],
         "eval_end_date": eval_dates[-1],
         "eval_days": len(eval_dates),
@@ -280,3 +409,6 @@ def run_backtest_suite(
         },
         "strategies": results,
     }
+    if include_broker_comparison:
+        payload["broker_comparison"] = _build_broker_comparison(df, all_w, cfg, strategies, start_idx=start_idx)
+    return payload

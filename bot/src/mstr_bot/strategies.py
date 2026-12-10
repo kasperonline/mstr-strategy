@@ -1,4 +1,4 @@
-"""Long-only MSTR quantitative strategies powered by qtmath with macro & IV awareness."""
+"""Long-only MSTR quantitative strategies powered by qtmath with macro, volatility & IV awareness."""
 
 from __future__ import annotations
 
@@ -12,8 +12,7 @@ import qtmath as qm
 from .config import STRATEGY_LABELS, BotConfig
 from .data import fetch_mstr_options_iv
 from .quant import (
-    GarchFitResult,
-    HmmRegimeResult,
+    ENGLE_GRANGER_CRIT_5PCT,
     SpreadAnalysisResult,
     analyze_mstr_btc_spread,
     fit_and_filter_hmm,
@@ -111,7 +110,7 @@ def _clip_long_only(weight: float, cfg: BotConfig) -> float:
 def _macro_arrays(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     n = len(df)
     vix = df["vix_close"].to_numpy(dtype=float) if "vix_close" in df.columns else np.full(n, 20.0)
-    qqq = df["qqq_close"].to_numpy(dtype=float) if "qqq_close" in df.columns else np.full(n, 450.0)
+    qqq = df["qqq_close"].to_numpy(dtype=float) if "qqq_close" in df.columns else np.full(n, np.nan)
     qqq_sma50 = pd.Series(qqq).rolling(50, min_periods=15).mean().to_numpy()
     btc_gap = df["btc_gap_pct"].to_numpy(dtype=float) if "btc_gap_pct" in df.columns else np.zeros(n)
     return vix, qqq, qqq_sma50, btc_gap
@@ -126,6 +125,17 @@ def _macro_stress_multiplier(vix_val: float, qqq_bull: bool, cfg: BotConfig) -> 
     if vix_val >= cfg.vix_stress:
         return 0.70
     return 1.0
+
+
+def classify_macro_labels(vix_val: float, qqq_bull: bool, cfg: BotConfig) -> tuple[str, str]:
+    """Consistent macro labels aligned with _macro_stress_multiplier (fixes high-VIX label mismatch)."""
+    if vix_val >= cfg.vix_stress and not qqq_bull:
+        return "Makro-panik (Risk-off)", "Macro panic (Risk-off)"
+    if vix_val >= cfg.vix_caution and not qqq_bull:
+        return "Makro-forsigtig", "Macro caution"
+    if vix_val >= cfg.vix_stress:
+        return "Høj VIX (-30% vægt)", "High VIX (-30% weight)"
+    return "Normal makro", "Normal macro"
 
 
 def _walk_forward_blocks(n: int, cfg: BotConfig) -> list[tuple[np.ndarray, np.ndarray]]:
@@ -158,8 +168,15 @@ def _walk_forward_blocks(n: int, cfg: BotConfig) -> list[tuple[np.ndarray, np.nd
 def compute_regime_garch_series(
     df: pd.DataFrame,
     cfg: BotConfig,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Compute strictly causal long-only weights for Regime + GARCH Kelly with VIX/QQQ macro filter."""
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict]:
+    """Compute strictly causal long-only weights for Regime + GARCH Kelly with VIX/QQQ macro filter.
+
+    Fixes:
+    - Arithmetic mean conversion (mu_arith = mu_log + 0.5 * var) before Kelly & volatility_drag_growth
+      so volatility drag is never double-subtracted.
+    - Volatility-sorted HMM states (calm/low-vol vs stress/high-vol) eliminating Bull/Bear label inversion.
+    - Returns latest walk-forward diagnostics so displayed metrics match the live signal model.
+    """
     prices = df["mstr_close"].to_numpy(dtype=float)
     n = prices.size
     log_rets = np.concatenate([[0.0], qm.time_series.log_returns(prices)])
@@ -173,6 +190,8 @@ def compute_regime_garch_series(
     blocks = _walk_forward_blocks(n, cfg)
     sma20 = pd.Series(prices).rolling(20, min_periods=10).mean().to_numpy()
     sma60 = pd.Series(prices).rolling(60, min_periods=20).mean().to_numpy()
+
+    last_diag: dict = {}
 
     for train_idx, test_idx in blocks:
         tr_rets = log_rets[train_idx[train_idx >= 1]]
@@ -193,8 +212,8 @@ def compute_regime_garch_series(
             if t < 2:
                 continue
             r_idx = t - 1
-            bp = float(hmm.filtered_probs[r_idx, hmm.bull_state_idx])
-            bull_probs[t] = bp
+            calm_prob = float(hmm.filtered_probs[r_idx, hmm.bull_state_idx])
+            bull_probs[t] = calm_prob
 
             next_var = qm.time_series.garch_next_variance(
                 garch.omega,
@@ -206,50 +225,76 @@ def compute_regime_garch_series(
             daily_vol = math.sqrt(max(next_var, 1e-8))
             garch_vols[t] = daily_vol
             ann_vol = qm.time_series.annualize_vol(daily_vol)
+            eff_vol = max(ann_vol, 0.15)
 
-            lb = max(1, t - 40)
+            # Use 60-day window with shrinkage (0.5) toward 0 to tame +/-200%/yr drift estimation noise,
+            # and convert geometric log-return mean to arithmetic drift before Kelly & volatility_drag_growth.
+            lb = max(1, t - 60)
             recent_r = log_rets[lb : t + 1]
-            mu_ann = float(np.mean(recent_r) * 252.0)
+            mu_log_ann = float(np.mean(recent_r) * 252.0) * 0.50
+            mu_arith_ann = mu_log_ann + 0.5 * (eff_vol ** 2)
 
-            raw_k = qm.risk.kelly_continuous(mu_ann, cfg.risk_free_annual, max(ann_vol, 0.15))
+            raw_k = qm.risk.kelly_continuous(mu_arith_ann, cfg.risk_free_annual, eff_vol)
             frac_k = float(np.clip(raw_k * cfg.kelly_fraction_scale, 0.0, cfg.max_weight))
             kelly_fracs[t] = frac_k
 
-            vol_target_w = min(cfg.max_weight, cfg.target_annual_vol / max(ann_vol, 0.15))
-            geo_growth = qm.optimization.volatility_drag_growth(mu_ann, ann_vol)
+            vol_target_w = min(cfg.max_weight, cfg.target_annual_vol / eff_vol)
+            geo_growth = qm.optimization.volatility_drag_growth(mu_arith_ann, eff_vol)
 
-            qqq_bull = bool(qqq[t] >= qqq_sma50[t]) if np.isfinite(qqq_sma50[t]) else True
+            qqq_bull = bool(qqq[t] >= qqq_sma50[t]) if (np.isfinite(qqq[t]) and np.isfinite(qqq_sma50[t])) else True
             macro_mult = _macro_stress_multiplier(float(vix[t]), qqq_bull, cfg)
 
             uptrend = bool(prices[t] > sma60[t] and sma20[t] >= sma60[t] * 0.98)
             mild_uptrend = bool(prices[t] > sma20[t])
 
             if uptrend:
-                regime_w = vol_target_w * (0.45 + 0.55 * bp)
-                w = 0.65 * regime_w + 0.35 * max(frac_k, vol_target_w * bp * 0.75)
-                if geo_growth < -0.20 and bp < 0.45:
+                regime_w = vol_target_w * (0.45 + 0.55 * calm_prob)
+                w = 0.70 * regime_w + 0.30 * max(frac_k, vol_target_w * calm_prob * 0.75)
+                if geo_growth < -0.25 and calm_prob < 0.45:
                     w *= 0.65
-            elif mild_uptrend and bp > 0.55:
-                w = min(vol_target_w * 0.65, 0.55 * bp + 0.45 * frac_k)
+            elif mild_uptrend and calm_prob > 0.55:
+                w = min(vol_target_w * 0.65, 0.60 * calm_prob + 0.40 * frac_k)
             else:
-                w = 0.20 * frac_k * bp if (bp > 0.70 and geo_growth > 0.0) else 0.0
+                w = 0.20 * frac_k * calm_prob if (calm_prob > 0.70 and geo_growth > 0.0) else 0.0
 
             weights[t] = _clip_long_only(w * macro_mult, cfg)
 
-    return weights, bull_probs, garch_vols, kelly_fracs
+            if t == n - 1:
+                f5 = qm.time_series.garch_forecast(garch.omega, garch.alpha, garch.beta, next_var, horizon=5)
+                last_diag = {
+                    "garch_daily_vol": daily_vol,
+                    "garch_ann_vol": ann_vol,
+                    "garch_5d_ann_vol": qm.time_series.annualize_vol(math.sqrt(max(float(np.mean(f5)), 1e-8))),
+                    "bull_prob": calm_prob,
+                    "bear_prob": 1.0 - calm_prob,
+                    "expected_bull_days": float(hmm.expected_durations[hmm.bull_state_idx]),
+                    "expected_bear_days": float(hmm.expected_durations[hmm.bear_state_idx]),
+                    "kelly_raw": float(raw_k),
+                    "kelly_frac": frac_k,
+                    "vol_target_w": float(vol_target_w),
+                    "geo_growth": float(geo_growth),
+                }
+
+    return weights, bull_probs, garch_vols, kelly_fracs, last_diag
 
 
 def compute_mstr_btc_spread_series(
     df: pd.DataFrame,
     cfg: BotConfig,
     garch_vols: np.ndarray | None = None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Compute strictly causal long-only MSTR/BTC spread weights with macro filter & churn smoothing."""
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, SpreadAnalysisResult | None]:
+    """Compute strictly causal long-only MSTR/BTC spread weights with Engle-Granger & BTC trend guards.
+
+    Fixes:
+    - Uses 120-day spread window (reduces Hurwicz small-sample bias on AR(1) half-life).
+    - Requires positive beta (> 0.25) and true Engle-Granger 5% stationarity (ADF < -3.45) for boost.
+    - Caps long-only MSTR weight at 0.40 when BTC is below its 50-day SMA (avoids catching falling knives).
+    """
     mstr = df["mstr_close"].to_numpy(dtype=float)
     btc = df["pair_close"].to_numpy(dtype=float)
     vix, qqq, qqq_sma50, btc_gap = _macro_arrays(df)
     n = mstr.size
-    win = min(cfg.spread_window, max(25, n // 4))
+    win = min(cfg.spread_window, max(40, n // 3))
 
     weights = np.zeros(n, dtype=float)
     zscores = np.zeros(n, dtype=float)
@@ -258,17 +303,21 @@ def compute_mstr_btc_spread_series(
     btc_sma50 = pd.Series(btc).rolling(50, min_periods=20).mean().to_numpy()
     mstr_rets = np.concatenate([[0.0], qm.time_series.log_returns(mstr)])
     ema_w = 0.0
+    last_analysis: SpreadAnalysisResult | None = None
 
     for t in range(win, n):
         m_win = mstr[t - win + 1 : t + 1]
         b_win = btc[t - win + 1 : t + 1]
         analysis = analyze_mstr_btc_spread(m_win, b_win)
+        if t == n - 1:
+            last_analysis = analysis
 
         z = analysis.latest_zscore
         zscores[t] = z
         corrs[t] = analysis.correlation
 
-        if analysis.correlation < cfg.min_btc_correlation:
+        # Guard against broken correlation or negative/degenerate hedge ratio
+        if analysis.correlation < cfg.min_btc_correlation or analysis.beta <= 0.25:
             ema_w = 0.0
             weights[t] = 0.0
             continue
@@ -280,8 +329,8 @@ def compute_mstr_btc_spread_series(
             ann_vol = qm.time_series.annualize_vol(max(sd20, 0.01))
         vol_cap = min(cfg.max_weight, cfg.target_annual_vol / max(ann_vol, 0.15))
 
-        btc_bull = bool(btc[t] >= btc_sma50[t])
-        qqq_bull = bool(qqq[t] >= qqq_sma50[t]) if np.isfinite(qqq_sma50[t]) else True
+        btc_bull = bool(btc[t] >= btc_sma50[t]) if np.isfinite(btc_sma50[t]) else True
+        qqq_bull = bool(qqq[t] >= qqq_sma50[t]) if (np.isfinite(qqq[t]) and np.isfinite(qqq_sma50[t])) else True
         macro_mult = _macro_stress_multiplier(float(vix[t]), qqq_bull, cfg)
 
         if z <= cfg.spread_entry_z:
@@ -297,21 +346,24 @@ def compute_mstr_btc_spread_series(
         else:
             raw_w = 0.0
 
-        # BTC weekend gap adjustment
+        # Long-only BTC bear market protection: never go heavy MSTR when BTC is below SMA50
+        if not btc_bull:
+            raw_w = min(raw_w, 0.40)
+
         gap = float(btc_gap[t])
-        if gap >= 3.0 and z < 0.20:
+        if gap >= 3.0 and z < 0.20 and btc_bull:
             raw_w = min(cfg.max_weight, raw_w + 0.10)
         elif gap <= -4.0:
             raw_w *= 0.75
 
-        if analysis.adf_stat < -2.2 and 3.0 <= analysis.half_life_days <= 45.0:
-            raw_w *= 1.12
+        # Only boost on genuine Engle-Granger 5% stationarity (-3.45) and realistic half-life
+        if analysis.adf_stat < ENGLE_GRANGER_CRIT_5PCT and 5.0 <= analysis.half_life_days <= 45.0:
+            raw_w *= 1.10
         elif analysis.half_life_days > 90.0:
-            raw_w *= 0.75
+            raw_w *= 0.80
 
         capped = min(raw_w, vol_cap) * macro_mult
 
-        # Causal 3-day EMA smoothing reduces costly daily churn while exiting immediately on extreme premium
         if z >= cfg.spread_exit_z + 0.35:
             ema_w = 0.0
         else:
@@ -319,7 +371,7 @@ def compute_mstr_btc_spread_series(
 
         weights[t] = _clip_long_only(ema_w, cfg)
 
-    return weights, zscores, corrs
+    return weights, zscores, corrs, last_analysis
 
 
 def compute_ensemble_series(
@@ -328,34 +380,56 @@ def compute_ensemble_series(
     w_spread: np.ndarray,
     cfg: BotConfig,
 ) -> np.ndarray:
-    """Causally combine Regime+GARCH and Spread strategies via Ledoit-Wolf min-variance weights."""
-    mstr_dkk = df["mstr_dkk"].to_numpy(dtype=float)
-    n = mstr_dkk.size
-    asset_rets = np.concatenate([[0.0], qm.time_series.simple_returns(mstr_dkk)])
+    """Causally combine Regime+GARCH and Spread via active-day risk-parity + Ledoit-Wolf shrinkage.
 
-    r1 = qm.research.strategy_returns(w_regime, asset_rets, cost=0.0025, lag=1)
-    r2 = qm.research.strategy_returns(w_spread, asset_rets, cost=0.0025, lag=1)
+    Fixes cash-bias pathology where raw min-variance assigned 75% weight to whichever strategy sat
+    longest in cash, and uses open-to-open returns with broker cost from cfg.
+    """
+    mstr_open_dkk = (
+        df["mstr_open_dkk"].to_numpy(dtype=float)
+        if "mstr_open_dkk" in df.columns
+        else df["mstr_dkk"].to_numpy(dtype=float)
+    )
+    n = mstr_open_dkk.size
+    asset_rets = np.concatenate([[0.0], qm.time_series.simple_returns(mstr_open_dkk)])
+
+    est_cost = (cfg.commission_bps + cfg.fx_fee_bps + cfg.spread_bps / 2.0) / 1e4
+    r1 = qm.research.strategy_returns(w_regime, asset_rets, cost=est_cost, lag=1)
+    r2 = qm.research.strategy_returns(w_spread, asset_rets, cost=est_cost, lag=1)
 
     ensemble_w = np.zeros(n, dtype=float)
-    default_alpha = 0.50
+    prev_a1 = 0.50
 
     for t in range(n):
         if t < cfg.train_window + 60:
-            a1, a2 = default_alpha, 1.0 - default_alpha
+            a1 = 0.50
         else:
-            hist = np.column_stack([r1[t - 60 : t], r2[t - 60 : t]])
-            if float(np.std(hist[:, 0])) > 1e-6 and float(np.std(hist[:, 1])) > 1e-6:
+            s1 = r1[t - 60 : t]
+            s2 = r2[t - 60 : t]
+            # Evaluate volatility on ACTIVE days only so sitting in cash is never rewarded as "low risk"
+            w1_hist = w_regime[t - 60 : t]
+            w2_hist = w_spread[t - 60 : t]
+            act1 = s1[w1_hist > 0.05]
+            act2 = s2[w2_hist > 0.05]
+
+            if act1.size >= 10 and act2.size >= 10 and float(np.std(act1)) > 1e-5 and float(np.std(act2)) > 1e-5:
+                # Normalize by exposure so Ledoit-Wolf compares true active risk without cash distortion
+                norm1 = s1 / np.maximum(w1_hist, 0.25)
+                norm2 = s2 / np.maximum(w2_hist, 0.25)
+                hist = np.column_stack([norm1, norm2])
                 try:
                     cov_shrunk, _ = qm.linear_algebra.ledoit_wolf_covariance(hist)
                     mv_w = qm.linear_algebra.min_variance_weights(cov_shrunk)
-                    mv_w = np.clip(mv_w, 0.25, 0.75)
-                    mv_w = mv_w / mv_w.sum()
-                    a1, a2 = float(mv_w[0]), float(mv_w[1])
+                    raw_a1 = float(np.clip(mv_w[0], 0.35, 0.65))
                 except ValueError:
-                    a1, a2 = default_alpha, 1.0 - default_alpha
+                    raw_a1 = 0.50
+                # Smooth blending weight so there is never a discontinuous jump
+                a1 = 0.25 * raw_a1 + 0.75 * prev_a1
             else:
-                a1, a2 = default_alpha, 1.0 - default_alpha
+                a1 = 0.20 * 0.50 + 0.80 * prev_a1
 
+        prev_a1 = a1
+        a2 = 1.0 - a1
         ensemble_w[t] = _clip_long_only(a1 * w_regime[t] + a2 * w_spread[t], cfg)
 
     return ensemble_w
@@ -364,10 +438,10 @@ def compute_ensemble_series(
 def generate_all_strategy_weights(
     df: pd.DataFrame,
     cfg: BotConfig,
-) -> dict[str, np.ndarray]:
-    """Generate causal target weights for all 4 strategies over ``df``."""
-    w_regime, bull_probs, garch_vols, kelly_fracs = compute_regime_garch_series(df, cfg)
-    w_spread, zscores, corrs = compute_mstr_btc_spread_series(df, cfg, garch_vols=garch_vols)
+) -> dict:
+    """Generate causal target weights for all 4 strategies plus latest walk-forward diagnostics."""
+    w_regime, bull_probs, garch_vols, kelly_fracs, last_diag = compute_regime_garch_series(df, cfg)
+    w_spread, zscores, corrs, last_spread = compute_mstr_btc_spread_series(df, cfg, garch_vols=garch_vols)
     w_ensemble = compute_ensemble_series(df, w_regime, w_spread, cfg)
     w_bh = np.ones(len(df), dtype=float)
 
@@ -381,6 +455,8 @@ def generate_all_strategy_weights(
         "_kelly_fracs": kelly_fracs,
         "_zscores": zscores,
         "_corrs": corrs,
+        "_last_diag": last_diag,
+        "_last_spread": last_spread,
     }
 
 
@@ -389,13 +465,14 @@ def generate_latest_signal(
     strategy: str = "ensemble",
     config: BotConfig | None = None,
     fetch_iv: bool = True,
+    precomputed_weights: dict | None = None,
 ) -> SignalSnapshot:
-    """Compute today's actionable long-only signal and full qtmath diagnostics."""
+    """Compute today's actionable long-only signal and matching walk-forward qtmath diagnostics."""
     cfg = config or BotConfig()
     if strategy not in STRATEGY_LABELS:
         raise ValueError(f"Ukendt strategi: {strategy}. Vælg blandt {list(STRATEGY_LABELS)}")
 
-    all_w = generate_all_strategy_weights(df, cfg)
+    all_w = precomputed_weights if precomputed_weights is not None else generate_all_strategy_weights(df, cfg)
     target_weight = float(all_w[strategy][-1])
 
     prices = df["mstr_close"].to_numpy(dtype=float)
@@ -403,37 +480,58 @@ def generate_latest_signal(
     vix, qqq, qqq_sma50, btc_gap = _macro_arrays(df)
     log_rets = qm.time_series.log_returns(prices)
 
-    garch: GarchFitResult = fit_garch11(log_rets)
-    hmm: HmmRegimeResult = fit_and_filter_hmm(log_rets, log_rets)
-    win = min(cfg.spread_window, len(df))
-    spr: SpreadAnalysisResult = analyze_mstr_btc_spread(prices[-win:], btc_prices[-win:])
+    # Use exact walk-forward diagnostics from the model that generated target_weight (fixes live vs diagnostic mismatch)
+    diag = all_w.get("_last_diag") or {}
+    if diag:
+        garch_daily_vol = float(diag["garch_daily_vol"])
+        garch_ann_vol = float(diag["garch_ann_vol"])
+        garch_5d_ann_vol = float(diag["garch_5d_ann_vol"])
+        bull_p = float(diag["bull_prob"]) * 100.0
+        bear_p = float(diag["bear_prob"]) * 100.0
+        exp_bull_days = float(diag["expected_bull_days"])
+        exp_bear_days = float(diag["expected_bear_days"])
+        raw_k = float(diag["kelly_raw"])
+        frac_k = float(diag["kelly_frac"])
+        vol_w = float(diag["vol_target_w"])
+        geo_growth = float(diag["geo_growth"])
+    else:
+        garch = fit_garch11(log_rets)
+        hmm = fit_and_filter_hmm(log_rets, log_rets)
+        garch_daily_vol = garch.next_daily_vol
+        garch_ann_vol = garch.next_annual_vol
+        garch_5d_ann_vol = garch.forecast_5d_annual_vol
+        bull_p = hmm.bull_prob_latest * 100.0
+        bear_p = hmm.bear_prob_latest * 100.0
+        exp_bull_days = float(hmm.expected_durations[hmm.bull_state_idx])
+        exp_bear_days = float(hmm.expected_durations[hmm.bear_state_idx])
+        eff_vol = max(garch_ann_vol, 0.15)
+        mu_arith = float(np.mean(log_rets[-min(60, len(log_rets)) :]) * 252.0) * 0.50 + 0.5 * (eff_vol ** 2)
+        raw_k = qm.risk.kelly_continuous(mu_arith, cfg.risk_free_annual, eff_vol)
+        frac_k = float(np.clip(raw_k * cfg.kelly_fraction_scale, 0.0, cfg.max_weight))
+        vol_w = min(cfg.max_weight, cfg.target_annual_vol / eff_vol)
+        geo_growth = qm.optimization.volatility_drag_growth(mu_arith, eff_vol)
+
+    spr = all_w.get("_last_spread")
+    if spr is None:
+        win = min(cfg.spread_window, len(df))
+        spr = analyze_mstr_btc_spread(prices[-win:], btc_prices[-win:])
 
     ac1 = qm.time_series.autocorrelation(log_rets[-min(60, len(log_rets)) :], lag=1) if log_rets.size >= 10 else 0.0
-    recent_mu_ann = float(np.mean(log_rets[-min(40, len(log_rets)) :]) * 252.0)
-    raw_k = qm.risk.kelly_continuous(recent_mu_ann, cfg.risk_free_annual, max(garch.next_annual_vol, 0.15))
-    frac_k = float(np.clip(raw_k * cfg.kelly_fraction_scale, 0.0, cfg.max_weight))
-    vol_w = min(cfg.max_weight, cfg.target_annual_vol / max(garch.next_annual_vol, 0.15))
-    geo_growth = qm.optimization.volatility_drag_growth(recent_mu_ann, garch.next_annual_vol)
 
     vix_now = float(vix[-1])
-    qqq_bull = bool(qqq[-1] >= qqq_sma50[-1]) if np.isfinite(qqq_sma50[-1]) else True
+    qqq_bull = bool(qqq[-1] >= qqq_sma50[-1]) if (np.isfinite(qqq[-1]) and np.isfinite(qqq_sma50[-1])) else True
     btc_gap_now = float(btc_gap[-1])
-    if vix_now >= cfg.vix_stress and not qqq_bull:
-        macro_label = "Makro-panik (Risk-off)"
-    elif vix_now >= cfg.vix_caution and not qqq_bull:
-        macro_label = "Makro-forsigtig"
-    else:
-        macro_label = "Normal makro"
+    macro_label, _ = classify_macro_labels(vix_now, qqq_bull, cfg)
 
     iv_info = fetch_mstr_options_iv(float(prices[-1]), rf_annual=cfg.risk_free_annual) if fetch_iv else {"available": False}
     atm_iv_pct = iv_info.get("atm_iv_pct") if iv_info.get("available") else None
     iv_expiry = iv_info.get("expiry") if iv_info.get("available") else None
-    iv_minus_garch = (float(atm_iv_pct) - garch.next_annual_vol * 100.0) if atm_iv_pct is not None else None
+    iv_minus_garch = (float(atm_iv_pct) - garch_ann_vol * 100.0) if atm_iv_pct is not None else None
 
-    bull_p = hmm.bull_prob_latest * 100.0
-    bear_p = hmm.bear_prob_latest * 100.0
-    regime_label = "Roligt / Optrend-regime" if hmm.bull_prob_latest >= 0.55 else (
-        "Stress / Høj-volatilitet" if hmm.bear_prob_latest >= 0.55 else "Overgangsregime"
+    regime_label = (
+        "Roligt / Lav-vol regime"
+        if bull_p >= 55.0
+        else ("Stress / Høj-volatilitet" if bear_p >= 55.0 else "Overgangsregime")
     )
 
     if target_weight >= 0.70:
@@ -446,8 +544,8 @@ def generate_latest_signal(
         action = "Kontanter (DKK) / Afvent"
 
     reasons = [
-        f"HMM-regime: {regime_label} ({bull_p:.0f}% bull).",
-        f"GARCH(1,1) årlig vol: {garch.next_annual_vol * 100:.1f}% (mål {cfg.target_annual_vol * 100:.0f}%).",
+        f"HMM-regime: {regime_label} ({bull_p:.0f}% roligt).",
+        f"GARCH(1,1) årlig vol: {garch_ann_vol * 100:.1f}% (mål {cfg.target_annual_vol * 100:.0f}%).",
         f"Makro: {macro_label} (VIX {vix_now:.1f}, QQQ {'over' if qqq_bull else 'under'} SMA50).",
         f"MSTR/BTC spread z: {spr.latest_zscore:+.2f} (korr. {spr.correlation:.2f}, half-life {spr.half_life_days:.1f}d).",
     ]
@@ -477,11 +575,11 @@ def generate_latest_signal(
         regime_label=regime_label,
         bull_prob_pct=bull_p,
         bear_prob_pct=bear_p,
-        hmm_expected_bull_days=float(hmm.expected_durations[hmm.bull_state_idx]),
-        hmm_expected_bear_days=float(hmm.expected_durations[hmm.bear_state_idx]),
-        garch_daily_vol_pct=garch.next_daily_vol * 100.0,
-        garch_annual_vol_pct=garch.next_annual_vol * 100.0,
-        garch_5d_annual_vol_pct=garch.forecast_5d_annual_vol * 100.0,
+        hmm_expected_bull_days=exp_bull_days,
+        hmm_expected_bear_days=exp_bear_days,
+        garch_daily_vol_pct=garch_daily_vol * 100.0,
+        garch_annual_vol_pct=garch_ann_vol * 100.0,
+        garch_5d_annual_vol_pct=garch_5d_ann_vol * 100.0,
         kelly_raw_weight=raw_k,
         kelly_fractional_weight=frac_k,
         vol_target_weight=vol_w,

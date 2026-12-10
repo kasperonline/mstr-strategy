@@ -118,6 +118,15 @@
               </select>
             </label>
             <label class="field">
+              <span>Mægler (kurtage &amp; FX)</span>
+              <select id="bt-broker">
+                <option value="saxo_auto" selected>Saxo Bank (DKK / ASK)</option>
+                <option value="saxo_usd">Saxo Bank (USD-konto)</option>
+                <option value="nordnet_auto">Nordnet (DKK / ASK)</option>
+                <option value="nordnet_usd">Nordnet (USD-konto)</option>
+              </select>
+            </label>
+            <label class="field">
               <span>Startkapital (DKK)</span>
               <input id="bt-capital" type="number" min="1000" step="1000" value="10000">
             </label>
@@ -134,7 +143,7 @@
               <span>Kill-switch</span>
             </label>
             <label class="check-field">
-              <input id="bt-frac" type="checkbox" checked>
+              <input id="bt-frac" type="checkbox">
               <span>Fraktionerede aktier</span>
             </label>
             <button type="submit" id="btn-run-bt" class="btn-primary">Kør backtest</button>
@@ -270,15 +279,24 @@
               </select>
             </label>
             <label class="field">
+              <span>Mægler (kurtage &amp; FX)</span>
+              <select id="pap-broker">
+                <option value="saxo_auto" selected>Saxo Bank (DKK / ASK)</option>
+                <option value="saxo_usd">Saxo Bank (USD-konto)</option>
+                <option value="nordnet_auto">Nordnet (DKK / ASK)</option>
+                <option value="nordnet_usd">Nordnet (USD-konto)</option>
+              </select>
+            </label>
+            <label class="field">
               <span>Kill-switch drawdown (%)</span>
-              <input id="pap-mdd" type="number" min="5" max="90" step="5" value="25">
+              <input id="pap-mdd" type="number" min="5" max="90" step="1" value="28">
             </label>
             <label class="check-field">
               <input id="pap-ks" type="checkbox" checked>
               <span>Brug kill-switch</span>
             </label>
             <label class="check-field">
-              <input id="pap-frac" type="checkbox" checked>
+              <input id="pap-frac" type="checkbox">
               <span>Fraktionerede aktier</span>
             </label>
             <button type="submit" class="btn-secondary">Gem indstillinger</button>

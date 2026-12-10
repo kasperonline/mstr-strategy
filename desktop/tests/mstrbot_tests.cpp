@@ -178,26 +178,35 @@ QByteArray sampleDailyPayload() {
             {"backtest_final_dkk", fin}, {"backtest_return_pct", ret},
             {"backtest_sharpe", sr}, {"backtest_max_dd_pct", dd},
             {"backtest_dsr_pct", 55.0}, {"backtest_var_95_dkk", 331.0},
+            {"backtest_total_cost_dkk", 840.0}, {"backtest_trades", 95},
+            {"est_commission_dkk", 7.0}, {"est_fx_fee_dkk", 16.0},
         };
     };
     const QJsonObject root{
         {"market", QJsonObject{
             {"date", "2026-12-10"}, {"mstr_usd", 66.66}, {"mstr_dkk", 461.33},
             {"btc_usd", 47961.4}, {"usddkk", 6.9206}, {"eval_start_date", "2024-08-01"}, {"eval_days", 593},
+            {"degraded", false}, {"data_warnings", QJsonArray{}},
+        }},
+        {"broker", QJsonObject{
+            {"id", "saxo_auto"}, {"name_da", "Saxo Bank (DKK / ASK)"}, {"name_en", "Saxo Bank (DKK / ASK)"},
+            {"note_da", "0,08% kurtage (min. 1 USD) + 0,25% FX"},
+            {"note_en", "0.08% commission (min. $1) + 0.25% auto FX"},
         }},
         {"quant", QJsonObject{
-            {"regime_da", "Roligt / Optrend"}, {"regime_en", "Calm / Uptrend"},
+            {"regime_da", "Roligt / Lav-vol"}, {"regime_en", "Calm / Low-vol"},
             {"bull_prob_pct", 86.5}, {"garch_ann_vol_pct", 106.4}, {"garch_daily_vol_pct", 6.7},
             {"spread_zscore", 1.74}, {"spread_corr", 0.81}, {"spread_adf", -2.1},
             {"half_life_days", 3.1}, {"kelly_pct", 0.0},
             {"vix_close", 22.6}, {"macro_da", "Normal"}, {"macro_en", "Normal"},
             {"qqq_bull", true}, {"btc_gap_pct", 0.0},
-            {"atm_iv_pct", 101.7}, {"iv_vrp_pct", -4.7}, {"iv_expiry", "2027-01-08"},
+            {"iv_available", true}, {"atm_iv_pct", 101.7}, {"iv_vrp_pct", -4.7}, {"iv_expiry", "2027-01-08"},
         }},
         {"paper", QJsonObject{
             {"initial_capital_dkk", 10000.0}, {"equity_dkk", 10000.0}, {"cash_dkk", 10000.0},
             {"shares", 0.0}, {"position_value_dkk", 0.0}, {"pnl_dkk", 0.0}, {"pnl_pct", 0.0},
             {"current_weight_pct", 0.0}, {"active_strategy", "ensemble"},
+            {"broker_profile", "saxo_auto"}, {"total_commission_dkk", 0.0}, {"total_fx_fee_dkk", 0.0}, {"total_cost_dkk", 0.0},
             {"daily_var_95_dkk", 0.0}, {"daily_es_95_dkk", 0.0}, {"drawdown_pct", 0.0},
             {"kill_switch_active", false}, {"trade_count", 0},
         }},
