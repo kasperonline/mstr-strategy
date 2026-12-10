@@ -1,0 +1,53 @@
+name: Update and Deploy Live MSTR Strategy Site
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # Runs Monday-Friday at 21:30 UTC (after US market close)
+    - cron: "30 21 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install bot dependencies
+        working-directory: bot
+        run: uv sync --no-dev
+
+      - name: Refresh 5-year quant backtest and daily signals
+        working-directory: bot
+        run: uv run mstr-bot export-site --period 5y --capital 10000 --refresh --out ../site/data
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload site artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="da">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>MSTR Quant | Long-only aktiehandelsbot</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-group">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-title">MSTR Quant</span>
+      </div>
+
+      <dl class="ticker-strip" aria-label="Seneste markedsdata">
+        <div class="ticker-item">
+          <dt>MSTR</dt>
+          <dd id="hdr-mstr" class="num">Henter...</dd>
+        </div>
+        <div class="ticker-item">
+          <dt>BTC-USD</dt>
+          <dd id="hdr-btc" class="num">-</dd>
+        </div>
+        <div class="ticker-item">
+          <dt>USD/DKK</dt>
+          <dd id="hdr-fx" class="num">-</dd>
+        </div>
+        <div class="ticker-item">
+          <dt>Opdateret</dt>
+          <dd id="hdr-date" class="num">-</dd>
+        </div>
+      </dl>
+
+      <div class="topbar-actions">
+        <label class="sr-only" for="global-strategy">Aktiv strategi</label>
+        <select id="global-strategy" class="control-select" aria-label="Aktiv strategi">
+          <option value="ensemble">Kombineret Quant-Ensemble</option>
+          <option value="regime_garch_kelly">Regime + GARCH Kelly</option>
+          <option value="mstr_btc_spread">MSTR/BTC Spread</option>
+          <option value="buy_and_hold">MSTR Buy &amp; Hold</option>
+        </select>
+        <button type="button" id="btn-refresh" class="btn-secondary">Opdater data</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="kpi-band" aria-label="Nøgletal">
+      <div class="kpi-cell">
+        <div class="kpi-label">Paper-konto (DKK)</div>
+        <div id="kpi-equity" class="kpi-value num">10.000,00 kr.</div>
+        <div id="kpi-equity-sub" class="kpi-sub num">Startkapital 10.000 kr. (long-only)</div>
+      </div>
+      <div class="kpi-cell">
+        <div class="kpi-label">Dagens målvægt i MSTR</div>
+        <div id="kpi-weight" class="kpi-value num">-</div>
+        <div id="kpi-action" class="kpi-sub">Beregner signal...</div>
+      </div>
+      <div class="kpi-cell">
+        <div class="kpi-label">HMM-regime og GARCH-volatilitet</div>
+        <div id="kpi-regime" class="kpi-value">-</div>
+        <div id="kpi-garch" class="kpi-sub num">-</div>
+      </div>
+      <div class="kpi-cell">
+        <div class="kpi-label">Daglig risiko (95% VaR / ES)</div>
+        <div id="kpi-var" class="kpi-value num">-</div>
+        <div id="kpi-es" class="kpi-sub num">-</div>
+      </div>
+    </section>
+
+    <div id="status-banner" class="status-banner" role="status" aria-live="polite" hidden></div>
+
+    <section class="workbench" aria-label="Arbejdsområde">
+      <div class="tablist-bar" role="tablist" aria-label="Sektioner">
+        <button type="button" role="tab" id="tab-backtest" aria-selected="true" tabindex="0">Backtest og sammenligning</button>
+        <button type="button" role="tab" id="tab-signals" aria-selected="false" tabindex="-1">Signaler og qtmath-audit</button>
+        <button type="button" role="tab" id="tab-paper" aria-selected="false" tabindex="-1">Paper trading (10.000 DKK)</button>
+      </div>
+
+      <!-- TAB 1: BACKTEST -->
+      <div role="tabpanel" id="panel-backtest" aria-labelledby="tab-backtest" tabindex="0">
+        <div class="panel-inner">
+          <div class="section-head">
+            <div>
+              <h2>Walk-forward backtest i DKK</h2>
+              <p id="bt-meta" class="muted">Out-of-sample simulering med lagget signal (ingen look-ahead) og realistiske handelsomkostninger.</p>
+            </div>
+            <div class="segmented" role="radiogroup" aria-label="Grafvisning">
+              <label class="seg-option">
+                <input type="radio" name="chart-mode" value="equity" checked>
+                <span>Egenkapital</span>
+              </label>
+              <label class="seg-option">
+                <input type="radio" name="chart-mode" value="drawdown">
+                <span>Drawdown</span>
+              </label>
+              <label class="seg-option">
+                <input type="radio" name="chart-mode" value="spread">
+                <span>Spread og regime</span>
+              </label>
+            </div>
+          </div>
+
+          <form id="bt-form" class="params-row" aria-label="Backtest-indstillinger">
+            <label class="field">
+              <span>Periode</span>
+              <select id="bt-period">
+                <option value="1y">1 år</option>
+                <option value="2y">2 år</option>
+                <option value="3y">3 år</option>
+                <option value="5y" selected>5 år (fuld cyklus)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Startkapital (DKK)</span>
+              <input id="bt-capital" type="number" min="1000" step="1000" value="10000">
+            </label>
+            <label class="field">
+              <span>Volatilitetsmål (%)</span>
+              <input id="bt-vol" type="number" min="20" max="120" step="5" value="65">
+            </label>
+            <label class="field">
+              <span>Maks drawdown (%)</span>
+              <input id="bt-mdd" type="number" min="10" max="60" step="2" value="28">
+            </label>
+            <label class="check-field">
+              <input id="bt-kill" type="checkbox" checked>
+              <span>Kill-switch</span>
+            </label>
+            <label class="check-field">
+              <input id="bt-frac" type="checkbox" checked>
+              <span>Fraktionerede aktier</span>
+            </label>
+            <button type="submit" id="btn-run-bt" class="btn-primary">Kør backtest</button>
+          </form>
+
+          <div class="chart-stage">
+            <div class="chart-legend" id="chart-legend"></div>
+            <div class="chart-canvas-wrap" id="chart-container">
+              <svg id="main-chart" viewBox="0 0 960 340" role="img" aria-label="Backtest-graf"></svg>
+              <div id="chart-tooltip" class="chart-tooltip" hidden></div>
+            </div>
+          </div>
+
+          <div class="table-section">
+            <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="bt-table-caption">
+              <table class="data-table bt-table">
+                <caption id="bt-table-caption">Out-of-sample strategi-sammenligning (long-only, inkl. spread, impact og vekselgebyr)</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Strategi</th>
+                    <th scope="col" class="num">Slutværdi</th>
+                    <th scope="col" class="num">Afkast</th>
+                    <th scope="col" class="num">CAGR</th>
+                    <th scope="col" class="num">Sharpe</th>
+                    <th scope="col" class="num">t-stat (p)</th>
+                    <th scope="col" class="num">DSR</th>
+                    <th scope="col" class="num">Max DD</th>
+                    <th scope="col" class="num">VaR 95%</th>
+                    <th scope="col" class="num">Handler</th>
+                    <th scope="col" class="num">Omk.</th>
+                  </tr>
+                </thead>
+                <tbody id="bt-table-body">
+                  <tr><td colspan="11" class="muted">Indlæser backtest...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2: SIGNALS & MATH AUDIT -->
+      <div role="tabpanel" id="panel-signals" aria-labelledby="tab-signals" hidden="until-found">
+        <div class="panel-inner">
+          <div class="section-head">
+            <div>
+              <h2>Live kvant-signaler og qtmath-dokumentation</h2>
+              <p id="sig-rationale" class="muted">Analyserer seneste lukkekurser for MSTR, BTC-USD og USD/DKK.</p>
+            </div>
+          </div>
+
+          <div class="diag-grid">
+            <article class="diag-block">
+              <h3>Regime og volatilitet (Level 5 og 10)</h3>
+              <dl class="metric-list" id="diag-regime-list"></dl>
+            </article>
+            <article class="diag-block">
+              <h3>MSTR/BTC spread og kointegration (Level 2 og 5)</h3>
+              <dl class="metric-list" id="diag-spread-list"></dl>
+            </article>
+            <article class="diag-block">
+              <h3>Positionsstørrelse og volatilitets-slitage (Level 4 og 8)</h3>
+              <dl class="metric-list" id="diag-kelly-list"></dl>
+            </article>
+          </div>
+
+          <div class="table-section">
+            <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="audit-table-caption">
+              <table class="data-table audit-table">
+                <caption id="audit-table-caption">Statistisk validitet og overfitting-tjek for valgt strategi</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Måling</th>
+                    <th scope="col" class="num">Værdi</th>
+                    <th scope="col">qtmath-funktion</th>
+                    <th scope="col">Betydning</th>
+                  </tr>
+                </thead>
+                <tbody id="audit-table-body">
+                  <tr><td colspan="4" class="muted">Afventer backtest-data...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 3: PAPER TRADING -->
+      <div role="tabpanel" id="panel-paper" aria-labelledby="tab-paper" hidden="until-found">
+        <div class="panel-inner">
+          <div class="section-head">
+            <div>
+              <h2>Paper trading-konto i DKK</h2>
+              <p class="muted">Simulerer long-only handler med Level 9 spread, kvadratrods-impact, implementation shortfall og dansk valutaveksling.</p>
+            </div>
+            <div class="paper-cta-group">
+              <button type="button" id="btn-rebalance" class="btn-primary">Kør dagens rebalancering</button>
+              <button type="button" id="btn-open-reset" class="btn-ghost">Nulstil konto</button>
+            </div>
+          </div>
+
+          <div class="paper-summary-grid" id="paper-summary-grid">
+            <div class="summary-item">
+              <span class="summary-label">Kontanter (DKK)</span>
+              <strong id="pap-cash" class="num">-</strong>
+            </div>
+            <div class="summary-item">
+              <span class="summary-label">MSTR-beholdning</span>
+              <strong id="pap-shares" class="num">-</strong>
+            </div>
+            <div class="summary-item">
+              <span class="summary-label">Urealiseret / Samlet P&amp;L</span>
+              <strong id="pap-pnl" class="num">-</strong>
+            </div>
+            <div class="summary-item">
+              <span class="summary-label">Aktuel vægt / Målvægt</span>
+              <strong id="pap-weights" class="num">-</strong>
+            </div>
+            <div class="summary-item">
+              <span class="summary-label">Drawdown / Kill-switch</span>
+              <strong id="pap-dd" class="num">-</strong>
+            </div>
+          </div>
+
+          <form id="paper-config-form" class="params-row" aria-label="Paper-konto indstillinger">
+            <label class="field">
+              <span>Aktiv strategi</span>
+              <select id="pap-strategy">
+                <option value="ensemble">Kombineret Quant-Ensemble</option>
+                <option value="regime_garch_kelly">Regime + GARCH Kelly</option>
+                <option value="mstr_btc_spread">MSTR/BTC Spread</option>
+                <option value="buy_and_hold">MSTR Buy &amp; Hold</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Kill-switch drawdown (%)</span>
+              <input id="pap-mdd" type="number" min="5" max="90" step="5" value="25">
+            </label>
+            <label class="check-field">
+              <input id="pap-ks" type="checkbox" checked>
+              <span>Brug kill-switch</span>
+            </label>
+            <label class="check-field">
+              <input id="pap-frac" type="checkbox" checked>
+              <span>Fraktionerede aktier</span>
+            </label>
+            <button type="submit" class="btn-secondary">Gem indstillinger</button>
+          </form>
+
+          <div class="table-section">
+            <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="trades-table-caption">
+              <table class="data-table trades-table">
+                <caption id="trades-table-caption">Udførte paper-handler (gemt lokalt i SQLite)</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Dato</th>
+                    <th scope="col">Side</th>
+                    <th scope="col" class="num">Antal</th>
+                    <th scope="col" class="num">Fyldpris</th>
+                    <th scope="col" class="num">Beløb (DKK)</th>
+                    <th scope="col" class="num">Omk. + Shortfall</th>
+                    <th scope="col" class="num">Ny vægt</th>
+                    <th scope="col">Strategi</th>
+                  </tr>
+                </thead>
+                <tbody id="trades-table-body">
+                  <tr><td colspan="8" class="muted">Ingen handler endnu. Tryk på "Kør dagens rebalancering" for at foretage første simulering.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <p>Kun til uddannelse og paper trading. Ikke finansiel rådgivning. Alle beregninger udføres gennem <code>qtmath</code>.</p>
+  </footer>
+
+  <!-- Native modal dialog for account reset -->
+  <dialog id="reset-dialog" aria-labelledby="reset-dialog-title" closedby="any">
+    <h1 id="reset-dialog-title">Nulstil paper trading-konto</h1>
+    <p class="muted">Alle registrerede paper-handler og historiske snapshots slettes, og saldoen sættes tilbage til din valgte startkapital i DKK.</p>
+    <form id="reset-dialog-form" method="dialog" class="dialog-form">
+      <label class="field">
+        <span>Ny startkapital (DKK)</span>
+        <input id="reset-capital" type="number" min="1000" step="1000" value="10000" required>
+      </label>
+      <label class="field">
+        <span>Startstrategi</span>
+        <select id="reset-strategy">
+          <option value="ensemble">Kombineret Quant-Ensemble</option>
+          <option value="regime_garch_kelly">Regime + GARCH Kelly</option>
+          <option value="mstr_btc_spread">MSTR/BTC Spread</option>
+          <option value="buy_and_hold">MSTR Buy &amp; Hold</option>
+        </select>
+      </label>
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="btn-secondary" autofocus>Annuller</button>
+        <button type="submit" value="confirm" class="btn-danger">Nulstil konto</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/static/app.js" type="module"></script>
+</body>
+</html>

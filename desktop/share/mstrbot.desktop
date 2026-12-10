@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=MSTR Strategy
+Name[da]=MSTR Strategy
+Comment=Daily MSTR buy and sell quant recommendations powered by qtmath
+Comment[da]=Daglige købs- og salgsanbefalinger til MSTR bygget på qtmath
+Exec=mstrbot %f
+Icon=mstrbot
+Terminal=false
+Categories=Finance;Office;Utility;
+StartupWMClass=mstrbot
