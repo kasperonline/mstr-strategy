@@ -43,6 +43,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool chatBusy READ chatBusy NOTIFY chatBusyChanged)
     Q_PROPERTY(QVariantList chatMessages READ chatMessages NOTIFY chatMessagesChanged)
     Q_PROPERTY(QString chatError READ chatError NOTIFY chatErrorChanged)
+    Q_PROPERTY(bool hasGeminiApiKey READ hasGeminiApiKey NOTIFY geminiKeyChanged)
 
 public:
     explicit Backend(QObject *parent = nullptr,
@@ -80,6 +81,7 @@ public:
     bool chatBusy() const { return m_chatBusy; }
     QVariantList chatMessages() const { return m_chatMessages; }
     QString chatError() const { return m_chatError; }
+    bool hasGeminiApiKey() const;
 
     Q_INVOKABLE void selectStrategy(int index);
     Q_INVOKABLE void setBrokerProfile(const QString &brokerId);
@@ -90,6 +92,7 @@ public:
     Q_INVOKABLE void askNeon(const QString &question);
     Q_INVOKABLE void requestDailyAdvice(bool danish = true);
     Q_INVOKABLE void clearChat();
+    Q_INVOKABLE void saveGeminiApiKey(const QString &apiKey);
 
     bool loadFromJsonBytes(const QByteArray &bytes, bool saveCache = false);
     QString cacheFilePath() const { return m_cachePath; }
@@ -103,6 +106,7 @@ signals:
     void chatBusyChanged();
     void chatMessagesChanged();
     void chatErrorChanged();
+    void geminiKeyChanged();
 
 private:
     enum class JobKind { Refresh, Rebalance, Reset, BrokerChange };
@@ -114,6 +118,7 @@ private:
     void setBusy(bool value);
     void setStatus(const QString &code, const QString &detail = QString(), bool isError = false);
 
+    QString effectiveGeminiApiKey() const;
     QString buildNeonPrompt(const QString &userQuestion) const;
     void appendChatMessage(const QString &role, const QString &text);
     void sendViaGeminiApi(const QString &apiKey, const QString &prompt);
@@ -133,6 +138,7 @@ private:
     QString m_cachePath;
     QString m_neonExecutable;
     QString m_chatCachePath;
+    QString m_geminiKeyPath;
 
     QProcess *m_process = nullptr;
     QTimer *m_botTimer = nullptr;

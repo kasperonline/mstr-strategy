@@ -56,6 +56,12 @@ QString defaultChatCachePath() {
     return appDataDir() + "/neon_chat.json";
 }
 
+QString defaultGeminiKeyPath() {
+    const QString cfg = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
+    const QString base = cfg.isEmpty() ? QDir::homePath() + "/.config" : cfg;
+    return base + "/mstrbot/gemini_key";
+}
+
 QString sanitizeInlineText(const QString &raw, int maxLen = 200) {
     QString out;
     out.reserve(qMin(raw.size(), maxLen));
@@ -89,7 +95,8 @@ Backend::Backend(QObject *parent,
       m_botExecutable(botExecutable.isEmpty() ? defaultBotExecutable() : botExecutable),
       m_cachePath(cachePath.isEmpty() ? defaultCachePath() : cachePath),
       m_neonExecutable(neonExecutable.isEmpty() ? defaultNeonExecutable() : neonExecutable),
-      m_chatCachePath(chatCachePath.isEmpty() ? defaultChatCachePath() : chatCachePath) {
+      m_chatCachePath(chatCachePath.isEmpty() ? defaultChatCachePath() : chatCachePath),
+      m_geminiKeyPath(defaultGeminiKeyPath()) {
     m_botTimer = new QTimer(this);
     m_botTimer->setSingleShot(true);
     connect(m_botTimer, &QTimer::timeout, this, &Backend::onBotTimeout);
@@ -433,6 +440,39 @@ void Backend::onGeminiReplyFinished() {
     appendChatMessage(QStringLiteral("assistant"), text);
 }
 
+QString Backend::effectiveGeminiApiKey() const {
+    const QString env = qEnvironmentVariable("GEMINI_API_KEY").trimmed();
+    if (!env.isEmpty())
+        return env;
+    QFile f(m_geminiKeyPath);
+    if (f.open(QIODevice::ReadOnly))
+        return QString::fromUtf8(f.readAll()).trimmed();
+    return QString();
+}
+
+bool Backend::hasGeminiApiKey() const {
+    return !effectiveGeminiApiKey().isEmpty();
+}
+
+void Backend::saveGeminiApiKey(const QString &apiKey) {
+    const QString trimmed = apiKey.trimmed();
+    if (trimmed.isEmpty()) {
+        QFile::remove(m_geminiKeyPath);
+    } else {
+        const QFileInfo info(m_geminiKeyPath);
+        QDir().mkpath(info.absolutePath());
+        QSaveFile file(m_geminiKeyPath);
+        file.setDirectWriteFallback(false);
+        if (file.open(QIODevice::WriteOnly)) {
+            file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+            file.write(trimmed.toUtf8());
+            file.commit();
+            QFile::setPermissions(m_geminiKeyPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        }
+    }
+    emit geminiKeyChanged();
+}
+
 void Backend::askNeon(const QString &question) {
     const QString trimmed = question.trimmed();
     if (trimmed.isEmpty() || m_chatBusy)
@@ -445,8 +485,8 @@ void Backend::askNeon(const QString &question) {
 
     const QString prompt = buildNeonPrompt(trimmed);
 
-    // Security fix (S2): Prefer direct tool-less Gemini REST API when GEMINI_API_KEY is configured
-    const QString apiKey = qEnvironmentVariable("GEMINI_API_KEY").trimmed();
+    // Security fix (S2): Prefer direct tool-less Gemini REST API when GEMINI_API_KEY or saved key is configured
+    const QString apiKey = effectiveGeminiApiKey();
     if (!apiKey.isEmpty() && m_neonExecutable == defaultNeonExecutable()) {
         sendViaGeminiApi(apiKey, prompt);
         return;

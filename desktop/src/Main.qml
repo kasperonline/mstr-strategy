@@ -41,7 +41,7 @@ ApplicationWindow {
     Material.foreground: inkColor
 
     // Pause single-key shortcuts whenever a modal is open or the chat field has focus.
-    readonly property bool typing: resetDialog.opened || help.opened || chatInput.activeFocus
+    readonly property bool typing: resetDialog.opened || keyDialog.opened || help.opened || chatInput.activeFocus
 
     Shortcut { sequence: "1"; enabled: !win.typing; onActivated: backend.selectStrategy(0) }
     Shortcut { sequence: "2"; enabled: !win.typing; onActivated: backend.selectStrategy(1) }
@@ -831,10 +831,28 @@ ApplicationWindow {
                                 }
                                 Label {
                                     Layout.fillWidth: true
-                                    text: qsTr("Daily MSTR & Bitcoin guidance")
-                                    color: win.mutedColor
+                                    text: backend.hasGeminiApiKey
+                                          ? qsTr("Gemini API active (direct)")
+                                          : qsTr("Daily MSTR & Bitcoin guidance")
+                                    color: backend.hasGeminiApiKey ? win.buyGreen : win.mutedColor
                                     font.pixelSize: 11
                                     elide: Text.ElideRight
+                                }
+                            }
+
+                            ToolButton {
+                                objectName: "apiKeyButton"
+                                Layout.preferredWidth: 30
+                                Layout.preferredHeight: 30
+                                padding: 0
+                                text: "🔑"
+                                font.pixelSize: 13
+                                focusPolicy: Qt.NoFocus
+                                ToolTip.visible: hovered
+                                ToolTip.text: qsTr("Set Gemini API key")
+                                onClicked: {
+                                    apiKeyInput.text = "";
+                                    keyDialog.open();
                                 }
                             }
 
@@ -1082,6 +1100,48 @@ ApplicationWindow {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // Gemini API Key dialog (saved locally with 0600 permissions)
+    Dialog {
+        id: keyDialog
+        objectName: "keyDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        title: qsTr("Gemini API key")
+        Material.roundedScale: theme.radius
+        background: Rectangle {
+            color: win.cardColor
+            border.color: win.btcOrange
+            border.width: 1
+            radius: win.cardRadius
+        }
+        standardButtons: Dialog.Save | Dialog.Cancel
+        onAccepted: backend.saveGeminiApiKey(apiKeyInput.text)
+
+        ColumnLayout {
+            implicitWidth: 360
+            spacing: 10
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Saved locally in ~/.config/mstrbot/gemini_key (owner-only). Leave empty and save to clear.")
+                color: win.mutedColor
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+
+            TextField {
+                id: apiKeyInput
+                objectName: "apiKeyInput"
+                Layout.fillWidth: true
+                echoMode: TextInput.Password
+                placeholderText: "AIza..."
+                onAccepted: keyDialog.accept()
             }
         }
     }
